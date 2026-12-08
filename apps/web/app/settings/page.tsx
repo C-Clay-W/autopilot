@@ -9,7 +9,9 @@ import type { MainModelCapabilities } from "@autopilot-agent/adapters";
 import type { CredentialSettingsStatus, MainSettingsInput, RagConnectionInput, RagRole, SearchSettingsInput } from "@/lib/settings/credential-settings";
 import ModelConnectionFields from "./ModelConnectionFields";
 
-type Category = "main" | "rag";
+import { saveWorkDelivery, useWorkDelivery } from "../chat/work-delivery";
+
+type Category = "main" | "rag" | "work";
 
 const RAG_LABELS: Record<RagRole, { title: string; description: string; embedding: boolean }> = {
   textRerank: { title: "文本 Rerank", description: "重排文本检索候选。", embedding: false },
@@ -69,8 +71,11 @@ function RagConnectionCard({ role, value, configured }: {
 
 /** 设置中心表单；切换分类保留浏览器草稿，各分类单独提交 revision。 */
 function SettingsCenter() {
-  const params = useSearchParams();
-  const returnUrl = getReturnUrl(params.get("returnTo"));
+  const params = useSearchParams() ?? new URLSearchParams();
+  const returnParams=new URLSearchParams(params.toString());
+  returnParams.delete("view");
+  const returnUrl=params.get("view")==="settings" && params.get("mode")==="work"?"/chat?"+returnParams:getReturnUrl(params.get("returnTo"));
+  const delivery = useWorkDelivery();
   const [category, setCategory] = useState<Category>("main");
   const [status, setStatus] = useState<CredentialSettingsStatus>();
   const [main, setMain] = useState<MainSettingsInput>();
@@ -218,7 +223,7 @@ function SettingsCenter() {
     <header className="mt-4 border-b-[3px] border-ink pb-4"><p className="mb-2 text-xs font-bold text-accent">AUTOPILOT · 设置</p><h1 className="text-2xl font-bold">设置中心</h1><p className="mt-2 text-muted">主模型与 RAG 独立保存；新配置从下一次调用边界生效。</p></header>
     <div className="mt-6 grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">
       <nav aria-label="设置分类" className="h-fit border-2 border-ink bg-card p-2">
-        {(["main", "rag"] as Category[]).map(function item(id) { return <button key={id} type="button" onClick={function select() { setCategory(id); setError(""); setSavedCategory(undefined); }} aria-current={category === id ? "page" : undefined} className={`w-full px-3 py-3 text-left font-bold ${category === id ? "bg-ink text-ink-on-dark" : "hover:bg-accent/10"}`}>{id === "main" ? "主模型" : "RAG"}</button>; })}
+        {(["main", "rag", "work"] as Category[]).map(function item(id) { return <button key={id} type="button" onClick={function select() { setCategory(id); setError(""); setSavedCategory(undefined); }} aria-current={category === id ? "page" : undefined} className={`w-full px-3 py-3 text-left font-bold ${category === id ? "bg-ink text-ink-on-dark" : "hover:bg-accent/10"}`}>{id === "main" ? "主模型" : id === "rag" ? "RAG" : "Work"}</button>; })}
       </nav>
       <div className="min-w-0 space-y-4">
         {error && <div role="alert" className="border-2 border-error bg-error/10 p-4 text-error">{error}</div>}
@@ -231,6 +236,7 @@ function SettingsCenter() {
           {status.diagnostics.some(function restricted(diagnostic) { return diagnostic.code === "SETTINGS_PERMISSIONS_UNSAFE" || diagnostic.code === "SETTINGS_PERMISSIONS_INVALID"; }) && <p className="mt-1 text-xs font-semibold leading-relaxed">deny/ask 无法解释，外部文件操作一律拒绝，直到修正该字段。</p>}
           <p className="mt-1 text-xs leading-relaxed">请直接编辑 ~/.autopilot/settings.json 后刷新本页；保存模型配置不会删除或改写该段。</p>
         </section>}
+        {category === "work" && <section className="border-2 border-ink bg-card p-5"><label className="flex items-center justify-between font-semibold">运行中会话的默认投递方式<select className="border-2 border-ink bg-bg p-2" value={delivery} onChange={function save(event){saveWorkDelivery(event.target.value==="queue"?"queue":"steer");}}><option value="steer">引导当前任务</option><option value="queue">排到下一任务</option></select></label></section>}
         {savedCategory === category && <div role="status" className="border-2 border-accent bg-accent/10 p-4 font-semibold">主模型配置已保存</div>}
         {!status && !error && <p role="status" className="text-muted">正在读取配置…</p>}
         {status && category === "main" && main && search && <form onSubmit={saveMain} className="space-y-5">

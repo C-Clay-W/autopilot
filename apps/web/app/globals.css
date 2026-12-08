@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./chat/components/session-status-ring.css";
 
 /* ============================================================
  * 复古纸本百科 · Design Token
@@ -65,26 +66,6 @@ body {
   border-top: 2px solid var(--ink);
 }
 
-/* 侧栏 Session 的八点像素追逐环；SVG 继承唯一强调色 token。 */
-@keyframes session-status-chase {
-  0%, 20% { opacity: 1; }
-  35%, 100% { opacity: 0.22; }
-}
-
-.session-status-ring circle {
-  fill: currentColor;
-  opacity: 0.22;
-  animation: session-status-chase 960ms steps(1, end) infinite;
-}
-
-.session-status-ring circle:nth-child(2) { animation-delay: 120ms; }
-.session-status-ring circle:nth-child(3) { animation-delay: 240ms; }
-.session-status-ring circle:nth-child(4) { animation-delay: 360ms; }
-.session-status-ring circle:nth-child(5) { animation-delay: 480ms; }
-.session-status-ring circle:nth-child(6) { animation-delay: 600ms; }
-.session-status-ring circle:nth-child(7) { animation-delay: 720ms; }
-.session-status-ring circle:nth-child(8) { animation-delay: 840ms; }
-
 .session-status-dot {
   display: block;
 }
@@ -116,7 +97,6 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .notice-enter { animation: none; }
-  .session-status-ring circle { animation: none; opacity: 1; }
   .knowledge-ingest-sweep { animation: none; opacity: 0.7; transform: translateX(100%); }
 }
 
@@ -137,3 +117,33 @@ body {
   background-color: #e85a1a;
   color: #ffffff;
 }
+
+/* 共用文件预览器的 Tailwind 样式与语法颜色。 */
+@source "../../desktop/src/renderer/browser/WorkFiles.tsx";
+@source "../../desktop/src/renderer/components/ui/WorkDiffText.tsx";
+@source "../../desktop/src/renderer/components/ui/button.tsx";
+@source "../../desktop/src/renderer/components/ui/dropdown-menu.tsx";
+@theme inline {
+  --color-surface: var(--bg-page);
+  --color-raised: var(--bg-card);
+  --color-border: var(--rule);
+  --color-hover: color-mix(in srgb, var(--ink) 8%, var(--bg-card));
+  --color-selected: color-mix(in srgb, var(--accent) 18%, var(--bg-card));
+  --color-selected-border: var(--accent);
+}
+
+.work-file-code .hljs-keyword,.work-file-code .hljs-attr{color:var(--accent)}
+.work-file-code .hljs-string,.work-file-code .hljs-number{color:var(--success)}
+.work-file-code .hljs-comment{color:var(--muted)}
+
+/* Work 只让当前步骤的 Logo 和文字动起来，过程行背景保持安静。 */
+.work-brand-mark {
+  background: center / contain no-repeat url("../../desktop/src/assets/agent-dark.svg");
+}
+@media (prefers-reduced-motion: no-preference) {
+  .work-active-out { animation: work-active-out 120ms ease-out both; }
+  .work-active-label { color: transparent; background: linear-gradient(95deg, var(--muted) 30%, var(--ink) 50%, var(--muted) 70%) 100% / 220% 100%; background-clip: text; animation: work-active-in 180ms ease-out both, work-active-sweep 1.6s linear infinite; }
+}
+@keyframes work-active-in { from { opacity: .15; clip-path: inset(0 100% 0 0); } to { opacity: 1; clip-path: inset(0); } }
+@keyframes work-active-out { from { opacity: .7; } to { opacity: 0; } }
+@keyframes work-active-sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }

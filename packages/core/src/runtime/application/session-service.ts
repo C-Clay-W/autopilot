@@ -12,10 +12,11 @@ import type { RuntimePorts } from "../ports";
 import type { Session, SessionPersistenceMode, SessionRunConfig } from "../domain";
 import { AgentRuntimeError as RuntimeError } from "../protocol";
 import type { InternalJobService, JobService } from "./job-service";
+import { createSessionForkService } from "./session-fork";
 import type { SessionDirectoryPage, SessionDirectoryQuery } from "../ports/session-store";
 
 /** SessionService 接口。 */
-export interface SessionService {
+export interface SessionService extends ReturnType<typeof createSessionForkService> {
   /** 创建新 Session。 */
   create(input: CreateSessionInput): Promise<Session>;
 
@@ -59,6 +60,7 @@ export interface CreateSessionInput {
 /** 创建 SessionService 实例。 */
 export function createSessionService(ports: RuntimePorts, jobService?: JobService): SessionService {
   return {
+    ...createSessionForkService(ports),
     create,
     list,
     listDirectoryPage,
@@ -117,6 +119,7 @@ export function createSessionService(ports: RuntimePorts, jobService?: JobServic
     if (!stored) throw new RuntimeError("SESSION_NOT_FOUND", "Session 不存在");
     const identity = readSessionIdentity(stored);
     const next = readSessionIdentity(session);
+    if (JSON.stringify(stored.forkSource) !== JSON.stringify(session.forkSource)) throw new RuntimeError("SESSION_MODE_MISMATCH", "分叉来源不可修改");
     if (JSON.stringify(stored.managedExecution) !== JSON.stringify(session.managedExecution)) throw new RuntimeError("SESSION_MODE_MISMATCH", "受管身份不可修改");
     if (JSON.stringify(stored.collaborationAllowedTools) !== JSON.stringify(session.collaborationAllowedTools)) throw new RuntimeError("SESSION_MODE_MISMATCH", "协作能力上限不可修改");
     if (JSON.stringify(stored.creationSource) !== JSON.stringify(session.creationSource)) throw new RuntimeError("SESSION_MODE_MISMATCH", "Session 创建来源不可修改");
@@ -189,6 +192,16 @@ export function createSessionService(ports: RuntimePorts, jobService?: JobServic
     if (jobService ? await jobService.hasActiveJobs(id) : (await ports.jobStore.listBySession(id)).some((job) => job.status === "starting" || job.status === "running" || job.status === "stopping")) {
       throw new RuntimeError("SESSION_HAS_ACTIVE_JOBS", `Session ${id} 仍有活动 Job，必须先 job kill`);
     }
+    if(ports.sessionForkStore){
+      for(const childId of await ports.sessionForkStore.pending(id)){
+        const staged=await ports.sessionForkStore.read(childId);
+        if(staged?.sourceSessionId===id && !await ports.sessionStore.get(childId)){
+          await ports.sessionResourceStore.deleteBySession(childId);
+          await ports.sessionForkStore.delete(childId);
+        }
+        await ports.sessionForkStore.releaseIntent(id,childId);
+      }
+    }
     // 先清理宿主资源；失败时保留 Core 状态，避免出现半删除 Session。
     await ports.sessionResourceStore.deleteBySession(id);
     await ports.leaseStore.deleteBySession(id);
@@ -200,7 +213,9 @@ export function createSessionService(ports: RuntimePorts, jobService?: JobServic
     await ports.jobStore.deleteBySession(id);
     await ports.fileMutationStore.deleteBySession(id);
     await ports.userQuestionStore.deleteBySession(id);
-    return ports.sessionStore.delete(id);
+    const removed=await ports.sessionStore.delete(id);
+    if(removed && session.forkSource)await ports.sessionForkStore?.delete(id);
+    return removed;
   }
 }
 

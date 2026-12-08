@@ -2,6 +2,7 @@
  * runtime/provider/openai-responses-adapter.ts — 主模型 Responses 请求、终态校验和私有历史回放。
  * 只消费 Turn 冻结配置与受信 imageData，输出既有中立采样结果。
  */
+import { contextOverflowError } from "./context-overflow";
 import { AgentSampleError, type AgentModelToolDefinition, type AgentSampleResult, type AgentSampleUsage } from "../../internal/lib/llm";
 import type { ModelSampler, ModelImageData } from "../../internal/kernel/model-sampler";
 import type { ModelSampleOptions } from "../../internal/types";
@@ -21,6 +22,7 @@ export interface CreateOpenAiResponsesSamplerInput {
   baseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
   maxOutputTokens?: number;
   sampleOptions: ModelSampleOptions;
   protocolProfile?: OpenAiResponsesProtocolProfile;
@@ -100,8 +102,18 @@ export function createOpenAiResponsesRequest(input: CreateOpenAiResponsesSampler
   const binding: ReplayBinding = { apiProtocol: "openai-responses", routeId: input.routeId, baseUrl: normalizeBaseUrl(input.baseUrl ?? ""), modelId: input.sampleOptions.model ?? "" };
   const profile = input.protocolProfile ?? { apiProtocol: "openai-responses", reasoningReplay: "none" };
   const items: OutputItem[] = [];
+  let previousReplay: AgentMessage["adapterReplayState"];
   for (const message of validateAgentMessages(input.messages)) {
-    const replay = replayItems(message, binding, profile);
+    const block = message.content[0];
+    // 旧内核把前一条真实回复的私有状态复制到宿主生成的等待。只识别该确切副本。
+    const syntheticWait = message.role === "assistant" && message.content.length === 1 && block?.type === "tool-call"
+      && block.name === "wait_threads" && /^observe-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(block.id)
+      && previousReplay?.apiProtocol === "openai-responses" && message.adapterReplayState?.apiProtocol === "openai-responses"
+      && JSON.stringify(message.adapterReplayState) === JSON.stringify(previousReplay);
+    const replay = syntheticWait ? undefined : replayItems(message, binding, profile);
+    if (message.role === "assistant" && !syntheticWait) {
+      previousReplay = message.content.some(function hasCall(part){return part.type==="tool-call";}) ? undefined : message.adapterReplayState;
+    }
     if (replay) { items.push(...replay); continue; }
     const result = message.content[0];
     if (result?.type === "tool-result") {
@@ -170,11 +182,12 @@ export function createOpenAiResponsesSampler(input: CreateOpenAiResponsesSampler
       timer.unref?.();
       try {
         const body = createOpenAiResponsesRequest({ ...input, messages, tools, options: { ...input.sampleOptions, toolChoice: options.toolChoice, maxTokens: Math.min(options.maxTokens ?? input.sampleOptions.maxTokens ?? input.maxOutputTokens ?? 8_192, input.sampleOptions.maxTokens ?? Infinity, input.maxOutputTokens ?? Infinity) }, imageData: options.imageData });
-        const response = await fetch(`${normalizeBaseUrl(input.baseUrl)}/responses`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${input.apiKey}` }, body: JSON.stringify(body), signal: controller.signal });
+        const response = await (input.fetch ?? globalThis.fetch)(`${normalizeBaseUrl(input.baseUrl)}/responses`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${input.apiKey}` }, body: JSON.stringify(body), signal: controller.signal });
         controller.signal.throwIfAborted();
         if (!response.ok) {
           const errorBody = await response.text();
-          if (/(context[_\s-]?(length|window)|maximum context|too many tokens)/i.test(errorBody) && [400, 413, 422].includes(response.status)) throw new AgentSampleError("模型上下文超过供应商窗口", "CONTEXT_OVERFLOW");
+          const overflow = contextOverflowError(response.status, errorBody);
+          if (overflow) throw overflow;
           const failure = normalizeProviderHttpFailure(input.baseUrl, response.status, errorBody);
           throw new AgentSampleError("供应商请求失败", failure.code, undefined, response.status, failure.reason, failure.detail, parseRetryAfterMs(response.headers.get("retry-after")));
         }
@@ -210,6 +223,8 @@ export function createOpenAiResponsesSampler(input: CreateOpenAiResponsesSampler
             if (!payload.response || typeof payload.response !== "object") throw new AgentSampleError("Responses 终态非法", "STREAM_INCOMPLETE");
             terminal = { ...payload.response, eventType: payload.type };
           } else if (payload.type === "error") {
+            const overflow = contextOverflowError(undefined, payload.error ?? payload);
+            if (overflow) throw overflow;
             const failure = normalizeProviderHttpFailure(input.baseUrl!, undefined, JSON.stringify({ error: payload.error ?? payload }));
             throw new AgentSampleError("供应商流返回错误", failure.code, undefined, undefined, failure.reason, failure.detail);
           }
@@ -233,7 +248,8 @@ export function createOpenAiResponsesSampler(input: CreateOpenAiResponsesSampler
         }
         controller.signal.throwIfAborted();
         if (terminal.eventType === "response.failed" || terminal.status === "failed") {
-          if ((terminal.error as { code?: string } | undefined)?.code === "context_length_exceeded") throw new AgentSampleError("模型上下文超过供应商窗口", "CONTEXT_OVERFLOW");
+          const overflow = contextOverflowError(undefined, terminal.error);
+          if (overflow) throw overflow;
           const failure = normalizeProviderHttpFailure(input.baseUrl, undefined, JSON.stringify({ error: terminal.error }));
           throw new AgentSampleError("供应商响应失败", failure.code, undefined, undefined, failure.reason, failure.detail);
         }
@@ -269,3 +285,5 @@ export function createOpenAiResponsesSampler(input: CreateOpenAiResponsesSampler
     },
   };
 }
+
+

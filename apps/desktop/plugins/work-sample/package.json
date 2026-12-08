@@ -1,0 +1,11 @@
+{
+  "name": "@autopilot-agent/desktop-work-plugin",
+  "version": "0.1.0-s4.0",
+  "private": true,
+  "type": "module",
+  "description": "Desktop Work S4 本地回放候选，仅适配 S3 开发宿主。",
+  "main": "./dist/plugin.mjs",
+  "exports": { ".": "./dist/plugin.mjs", "./manifest.json": "./manifest.json", "./styles.css": "./dist/styles.css" },
+  "files": ["dist/plugin.mjs", "dist/styles.css", "manifest.json", "files.json", "README.md", "THIRD_PARTY_NOTICES.txt"],
+  "license": "UNLICENSED"
+}

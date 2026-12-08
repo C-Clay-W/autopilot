@@ -23,6 +23,7 @@ import { isApiProtocol, isProtocolProfileForApiProtocol } from "../../provider/a
 import { resolveRouteModelCapability, resolveRouteProtocolProfile, getModelCapabilityForRef } from "../../provider/model-capability-catalog";
 import { AgentRuntimeError } from "../../protocol/error-code";
 import { isExternalFileConstraint } from "../../domain/external-permissions";
+import {isViteBuildConstraint} from "../../domain/approval";
 import { isNoSandboxExecConstraint } from "../../domain/sandbox-policy";
 import { createVisionAnalyzer } from "../../provider/vision-analyzer";
 import { createThreadsToolBinding } from "../thread-tool-binding";
@@ -89,8 +90,9 @@ export function createTurnRuntimeConfigResolver(
   /** 从已冻结 RunConfig 与 settings 生成仅供内部 durable Turn 使用的 Provider 快照。 */
   function freezeProviderConfig(frozen: FrozenRunConfig, capabilities: RunConfig): FrozenProviderConfig | undefined {
     if (!frozen.modelRef) return undefined;
-    const primarySettings = capabilities.providerSettings?.primary;
-    const route = capabilities.providerSettings?.routes?.[frozen.modelRef.provider];
+    const providerSettings = capabilities.providerSettings;
+    const primarySettings = frozen.modelRef.provider === "firstParty" ? providerSettings?.firstParty ?? providerSettings?.primary : providerSettings?.primary;
+    const route = providerSettings?.routes?.[frozen.modelRef.provider];
     const routeModel = route?.models.find(function matchesModel(model) { return model.id === frozen.modelRef?.modelId; });
     const routeSettings = route
       ? {
@@ -123,9 +125,11 @@ export function createTurnRuntimeConfigResolver(
     const contextWindowTokens = modelCapability?.contextWindowTokens;
     const requestedMaxTokens = frozen.reasoningProfile?.maxTokens ?? primarySettings?.maxOutputTokens;
     const maxTokens = Math.min(requestedMaxTokens ?? modelCapability?.maxOutputTokens ?? 8_192, modelCapability?.maxOutputTokens ?? Infinity);
-    const visionRef = capabilities.providerSettings?.visionModelRef;
-    const visionSettings = visionRef ? capabilities.providerSettings?.vision ?? primarySettings : undefined;
-    const visionApiProtocol = visionSettings?.apiProtocol ?? (visionRef?.provider === "firstParty" ? primarySettings?.apiProtocol : visionRef ? "openai-chat-completions" : undefined);
+    const selectedVision = providerSettings?.visionModelRef;
+    const visionRef = selectedVision === "primary" ? frozen.modelRef : selectedVision;
+    const visionSettings = selectedVision === "primary" ? routeSettings
+      : visionRef ? providerSettings?.routes?.[visionRef.provider] ?? providerSettings?.vision : undefined;
+    const visionApiProtocol = visionSettings?.apiProtocol;
     return {
       provider: frozen.modelRef.provider,
       apiProtocol: routeSettings.apiProtocol,
@@ -146,7 +150,12 @@ export function createTurnRuntimeConfigResolver(
       timeoutMs: primarySettings?.timeoutMs,
       subagentModelId: primarySettings?.subagentModelId,
       effectiveReasoning: resolved.effectiveReasoning,
-      vision: visionRef && visionApiProtocol ? { ref: visionRef, apiProtocol: visionApiProtocol, baseUrl: visionSettings?.baseUrl, credentialRef: visionSettings?.credentialRef } : undefined,
+      vision: visionRef && isApiProtocol(visionApiProtocol) ? {
+        ref: visionRef,
+        apiProtocol: visionApiProtocol,
+        baseUrl: visionSettings?.baseUrl ?? (visionApiProtocol === "anthropic-messages" && visionRef.provider === "firstParty" ? "https://api.anthropic.com" : undefined),
+        credentialRef: visionSettings?.credentialRef ?? (selectedVision === "primary" ? frozen.credentialRef : undefined),
+      } : undefined,
     };
   }
 
@@ -163,7 +172,7 @@ export function createTurnRuntimeConfigResolver(
     const chatCapability = isChat ? (capabilities as TurnCapabilities).chatCapability : undefined;
     const visionAnalyzer = providerConfig?.vision ? createVisionAnalyzer(providerConfig.vision, async function resolveFrozenVisionCredential() {
       return providerConfig.vision?.credentialRef ? ports.credentialStore.resolve(providerConfig.vision.credentialRef) : undefined;
-    }) : undefined;
+    }, capabilities.modelSamplerFactory?.fetch) : undefined;
     const modelSampleOptions = providerConfig?.sampleOptions
       ?? (frozen.modelRef?.provider === "firstParty"
         ? resolveFirstPartyModelSampleOptions(frozen.modelRef, frozen.reasoningProfile).sampleOptions
@@ -203,7 +212,7 @@ export function createTurnRuntimeConfigResolver(
       context: isChat ? undefined : capabilities.context,
       skills: isChat ? undefined : capabilities.skills,
       inputInbox: inputInboxService
-        ? createAgentInputInboxCapability(ports.inputInbox, sessionId, turnId, isChat ? undefined : ports.sessionImageStore)
+        ? createAgentInputInboxCapability(ports.inputInbox, sessionId, turnId, isChat ? undefined : ports.sessionImageStore,isChat?undefined:capabilities.skills)
         : undefined,
       // ModelRef 实际选 sampler：优先走 modelSamplerFactory.create(modelRef, credential)，
       // 无 factory 或未配置 ModelRef 时回退兼容字段 modelSampler。
@@ -216,7 +225,7 @@ export function createTurnRuntimeConfigResolver(
       mcp: isChat ? undefined : capabilities.mcp,
       credentialStore: ports.credentialStore,
       jobs: isChat ? undefined : jobService,
-      jobBinding: !isChat && jobService ? { workspaceId: frozen.workspaceRoot ?? capabilities.workspaceRoot ?? "", sessionId, turnId } : undefined,
+      jobBinding: !isChat && jobService ? { workspaceId: frozen.workspaceRoot ?? capabilities.workspaceRoot ?? "", sessionId, turnId, allowedTools: (capabilities as TurnCapabilities).jobToolAllowlist } : undefined,
       fileMutationStore: isChat ? undefined : ports.fileMutationStore,
       hostMutationProtection: isChat ? undefined : ports.hostMutationProtection,
       // Talk-Plan0917 Stage 3：Work Turn 注入冻结沙箱绑定（Port 来自 RuntimePorts，模式与
@@ -291,7 +300,8 @@ export function createTurnRuntimeConfigResolver(
             if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.parse(ports.clock.timestamp())) return false;
             // 外部文件审批：必须绑定当前 facts 的 constraint，并经持久底座原子一次消费；
             // 目标经链接切换改变后约束失配、过期与重放均返回 false。
-            if (decision !== "deny" && isExternalFileConstraint(stored.constraint)) {
+            if((isViteBuildConstraint(constraint) || constraint?.startsWith("cmd:read:")) && stored.constraint!==constraint)return false;
+            if (decision !== "deny" && (isExternalFileConstraint(stored.constraint) || isViteBuildConstraint(stored.constraint) || stored.constraint?.startsWith("cmd:read:"))) {
               if (!constraint || stored.constraint !== constraint || !approvalService.consumeFileApproval) return false;
               // Talk-Plan1013 Stage5 D1（CR R2 必测 #4）：非 allow_once 的文件审批在恢复/内存持久
               // 消费前重查持久 grant——撤销（deletePersistentGrant）或 allow_workspace 双边不一致

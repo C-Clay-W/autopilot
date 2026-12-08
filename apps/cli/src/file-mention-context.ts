@@ -6,15 +6,11 @@
 
 import { readFile as nodeReadFile, readdir as nodeReaddir, realpath as nodeRealpath, stat as nodeStat } from "node:fs/promises";
 import path from "node:path";
-import { fitFileMentionContext, formatFileMentionContent, type FileMentionReference } from "./file-mention-budget.js";
+import { boundedFileText, fitFileMentionContext, formatFileMentionContent, type FileMentionReference } from "./file-mention-budget.js";
 import { FILE_MENTION_TOKEN_CHARACTER } from "./tui/input/file-mention.js";
 
 /** 单文件扫描上限（对齐 core read_file 的 8MiB 扫描上限），超出直接拒绝。 */
 const FILE_MENTION_SIZE_LIMIT = 8 * 1024 * 1024;
-/** 附加内容行数上限，超出截断。 */
-const FILE_MENTION_LINE_LIMIT = 2000;
-/** 附加内容字节上限（UTF-8），超出截断。 */
-const FILE_MENTION_BYTES_LIMIT = 256 * 1024;
 /** 目录一层条目上限，超出截断并标注。 */
 const FILE_MENTION_DIRECTORY_LIMIT = 100;
 
@@ -102,39 +98,6 @@ async function readVerifiedTarget<T>(
   const result = await read.call(fs, target);
   if (await fs.realpath(target) !== target) throw new Error("FILE_MENTION_PATH_CHANGED");
   return result;
-}
-
-/** 按 UTF-8 字节边界截断单行文本，回退扫描避免切断多字节字符。 */
-function truncateUtf8ByBytes(text: string, maxBytes: number): string {
-  const buffer = Buffer.from(text, "utf8");
-  if (buffer.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end -= 1;
-  return buffer.subarray(0, end).toString("utf8");
-}
-
-/** 逐行累积保留前 2000 行且不超过 256KiB；单行超限时对该行做字节级截断兜底。 */
-function boundedFileText(text: string): { content: string; label: string } {
-  const allLines = text.split("\n");
-  if (allLines.length > 0 && allLines[allLines.length - 1] === "") allLines.pop();
-  const selected: string[] = [];
-  let bytes = 0;
-  for (const line of allLines) {
-    const lineBytes = Buffer.byteLength(line, "utf8") + (selected.length > 0 ? 1 : 0);
-    if (selected.length >= FILE_MENTION_LINE_LIMIT || bytes + lineBytes > FILE_MENTION_BYTES_LIMIT) break;
-    selected.push(line);
-    bytes += lineBytes;
-  }
-  if (selected.length === 0 && allLines.length > 0) {
-    return {
-      content: truncateUtf8ByBytes(allLines[0]!, FILE_MENTION_BYTES_LIMIT),
-      label: `前 256KiB，共 ${allLines.length} 行`,
-    };
-  }
-  if (selected.length < allLines.length) {
-    return { content: selected.join("\n"), label: `前 ${selected.length} 行，共 ${allLines.length} 行` };
-  }
-  return { content: selected.join("\n"), label: `${allLines.length} 行` };
 }
 
 /** 解析单个 @ 引用；成功返回附加块小节，失败写入 notice 并返回 undefined。 */

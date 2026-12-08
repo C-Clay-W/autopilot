@@ -58,8 +58,9 @@ export function createDesktopStatus(env: NodeJS.ProcessEnv = process.env): { bin
   function commitObservation(id: string, generation: number, value?: DesktopSessionStatus, executionSessionId?: string): void {
     const record = records.get(id);
     if (!record || record.generation !== generation) return;
-    if (!value || executionSessionId !== undefined && executionSessionId !== id || record.value.turnId && !value.turnId || value.turnId === record.value.turnId && value.lastSeq < record.value.lastSeq) record.value.freshness = "unknown";
-    else { record.value = value; record.checked = Date.now(); }
+    if (!value || executionSessionId !== undefined && executionSessionId !== id || record.value.turnId && !value.turnId || value.turnId === record.value.turnId && value.lastSeq < record.value.lastSeq) return;
+    record.value = value;
+    record.checked = Date.now();
     dirty = true;
   }
   /** 单连接每次只发一帧，ACK 超时直接重连，不累积发送队列。 */
@@ -197,7 +198,7 @@ export function createDesktopStatus(env: NodeJS.ProcessEnv = process.env): { bin
       const record = records.get(id) ?? { value: { sessionId: id, selected: true, relation: "opened" as const, freshness: "unknown" as const, status: "idle" as const, lastSeq: 0 }, checked: 0, generation: 0 };
       records.set(id, record);
       const generation = ++record.generation;
-      commitObservation(id, generation);
+      record.value = { ...record.value, freshness: "unknown" }; dirty = true;
       const controller = new AbortController();
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {

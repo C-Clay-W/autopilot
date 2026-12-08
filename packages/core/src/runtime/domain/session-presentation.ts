@@ -19,6 +19,9 @@ export interface SessionPresentationMessage {
   /** Agent 生成的 assistant 投影绑定对应 Runtime Turn；普通用户消息不填写。 */
   turnId?: string;
   content: string;
+  /** 对应本条正文所选 Skill 的 UTF-16 起点，用于回放行内标签。 */
+  skillRefs?: string[];
+  skillMentions?: {skillRef:string; start:number; label:string}[];
   sources?: Array<{ id: string; score: number; text: string; metadata: Record<string, unknown> }>;
   attachments?: Array<{ id: string; name: string; mimeType: string; relativePath: string }>;
   editDiffs?: Array<{ callId: string; filePath: string; replacements: number; diff: string }>;

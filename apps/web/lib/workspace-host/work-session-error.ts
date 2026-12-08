@@ -3,6 +3,15 @@ import { loadCore } from "../core-loader";
 import { findHttpFailure, httpErrorResponse, readHttpErrorCode } from "../runtime-host/web-http-error";
 
 const WORK_HTTP_FAILURES = {
+  WORK_FILE_AMBIGUOUS: {status:400,message:"同名文件需要完整相对路径"},
+  WORK_FILE_MISSING: {status:400,message:"文件已移动或删除"},
+  WORK_FILE_TYPE: {status:400,message:"不支持该格式"},
+  WORK_FILE_ENCODING: {status:400,message:"文件不是 UTF-8 文本"},
+  WORK_FILE_SIZE: {status:400,message:"文件超过 2 MiB"},
+  WORK_FILE_CHANGED: {status:400,message:"文件在读取时改变"},
+  WORK_FILE_PATH: {status:400,message:"工作区路径不可访问"},
+
+  MODEL_NOT_FOUND:{status:409,message:"分支选定的模型已不可用，请重新选择模型后发送"},
   WORKSPACE_REQUIRED: { status: 400, message: "请先选择并信任工作区，再使用工作区任务入口" },
   WORKSPACE_NOT_TRUSTED: { status: 403, message: "工作区尚未获得信任" },
   WORK_KNOWLEDGE_UNAVAILABLE: { status: 410, message: "Work 不再提供私有知识库能力，请使用 Chat RAG" },
@@ -16,6 +25,11 @@ const WORK_HTTP_FAILURES = {
   TURN_NOT_CANCELLABLE: { status: 409, message: "当前任务没有可取消的活动执行" },
   PERMISSION_GRANT_NOT_FOUND: { status: 404, message: "授权不存在或已撤销" },
   TURN_NOT_RESUMABLE: { status: 409, message: "当前任务不可继续" },
+  WORK_COMPACT_BUSY: { status: 409, message: "当前回合正在运行或等待操作，结束后再压缩" },
+  WORK_COMPACT_PENDING_TOOL: { status: 409, message: "本轮仍有待恢复的工具调用，请先继续原回合，完成后再压缩。" },
+  WORK_COMPACT_NO_CHECKPOINT: { status: 409, message: "当前会话没有可压缩的历史检查点" },
+  WORK_COMPACT_STALE: { status: 409, message: "会话已进入其他回合，请刷新后重试压缩" },
+  WORK_COMPACT_FAILED: { status: 502, message: "摘要生成或保存失败，请稍后重试" },
   TURN_ALREADY_RUNNING: { status: 409, message: "当前任务仍在运行" },
   active_turn_finished: { status: 409, message: "前一个任务已经结束，请重新发送当前输入" },
   active_turn_paused: { status: 409, message: "当前任务已暂停；点击「继续执行」恢复，或新建任务" },
@@ -28,6 +42,7 @@ const WORK_HTTP_FAILURES = {
   QUESTION_TURN_STATE_INVALID: { status: 409, message: "当前任务状态不允许提交答案" },
   WORK_ATTACHMENT_INVALID: { status: 400, message: "图片附件无效，请检查标识、类型和大小" },
   WORK_ATTACHMENT_NOT_FOUND: { status: 404, message: "图片附件不存在或不属于当前会话" },
+  WORK_ATTACHMENT_UNAVAILABLE: { status: 500, message: "图片处理服务暂不可用，请稍后重试" },
   WORK_REQUEST_ORIGIN_INVALID: { status: 403, message: "后台任务请求来源无效" },
   JOB_INPUT_INVALID: { status: 400, message: "后台任务请求参数无效" },
   JOB_CURSOR_INVALID: { status: 400, message: "后台任务游标无效或已过期" },
@@ -35,6 +50,7 @@ const WORK_HTTP_FAILURES = {
   JOB_OWNER_UNAVAILABLE: { status: 409, message: "后台任务由其他运行实例持有，当前无法停止" },
   JOB_OWNER_UNKNOWN: { status: 409, message: "后台任务所有权无法确认，当前无法停止" },
   JOB_STATE_CONFLICT: { status: 409, message: "后台任务当前状态不允许此操作" },
+  THREAD_HAS_PENDING_WORK: {status:409,message:"会话仍被协作组引用"},
   SESSION_HAS_ACTIVE_JOBS: { status: 409, message: "当前会话仍有活动后台任务" },
   JOB_STOP_TIMEOUT: { status: 504, message: "等待后台任务停止超时" },
   JOB_STOP_FAILED: { status: 500, message: "后台任务停止失败" },

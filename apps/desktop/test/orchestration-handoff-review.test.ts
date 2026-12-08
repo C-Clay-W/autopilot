@@ -6,13 +6,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { BrowserAccess } from "../src/browser-access";
-import { openBrowserDocument } from "../src/browser-document";
-import { OrchestrationBrowser } from "../src/orchestration-browser";
-import { applyControllerDecision, saveControllerDecision } from "../src/orchestration-decisions";
-import { collectOrchestrationIntents } from "../src/orchestration-intents";
-import { OrchestrationService, orchestrationId, type RelationAction } from "../src/orchestration-service";
-import { OrchestrationStore, type AssignmentResult, type OrchestrationRun } from "../src/orchestration-store";
+import { BrowserAccess } from "../src/main/browser/browser-access";
+import { openBrowserDocument } from "../src/main/browser/browser-document";
+import { OrchestrationBrowser } from "../src/main/orchestration/orchestration-browser";
+import { applyControllerDecision, saveControllerDecision } from "../src/main/orchestration/orchestration-decisions";
+import { collectOrchestrationIntents } from "../src/main/orchestration/orchestration-intents";
+import { OrchestrationService, orchestrationId, type RelationAction } from "../src/main/orchestration/orchestration-service";
+import { OrchestrationStore, type AssignmentResult, type OrchestrationRun } from "../src/main/orchestration/orchestration-store";
 
 const identity = { protocol: 1 as const, hostId: "host", generation: "generation", owner: "owner" };
 

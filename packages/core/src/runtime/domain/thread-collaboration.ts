@@ -220,7 +220,9 @@ export interface ThreadEvent {
     | "message_delivered"
     | "message_blocked"
     | "shared_state_changed"
+    | "turn_started"
     | "turn_attention"
+    | "turn_settled"
     | "turn_terminal"
     | "host_offline"
     | "recovery_required";

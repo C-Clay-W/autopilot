@@ -1,4 +1,5 @@
 /** inline单窗口会话壳：目录按需分页，仅当前会话挂载正文，输入按原目标隔离。 */
+import { randomUUID } from "node:crypto";
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Box, Text, useInput, useStdout, type Key } from "ink";
 import { TuiApprovalPrompt, createTuiApprovalOptions } from "./approval.js";
@@ -51,6 +52,23 @@ export function CliSessionWorkspace(props: Omit<ComponentProps<typeof CliTuiApp>
   const offsetRef = useRef(0);
   const modeRef = useRef({ open: (terminalSizeSource.columns ?? 80) >= 110, focused: false, epoch: 0 });
   const selected = props.manager.selected();
+  const [forkPicker,setForkPicker]=useState<{entry:CliSessionEntry;points:{turnId:string;excerpt:string}[];index:number;requestId:string;nextCursor?:number;error?:string}>();
+  const forkBusy=useRef(false);
+  const explicitIntent=useRef<{key:string;id:string}|undefined>(undefined);
+  /** 打开只读选点列表，显式 ID 则直接创建。 */
+  async function openFork(atTurnId?:string){
+    if(forkBusy.current)return;
+    const entry=props.manager.selected(),requestId=randomUUID();
+    forkBusy.current=true;
+    try{
+      if(atTurnId){const key=JSON.stringify([entry.sessionId,atTurnId]);if(explicitIntent.current?.key!==key)explicitIntent.current={key,id:requestId};await props.manager.fork(entry,atTurnId,explicitIntent.current.id);explicitIntent.current=undefined;return;}
+      const {items:points,nextCursor}=await props.manager.listForkPoints({sessionId:entry.sessionId,limit:25});
+      if(props.manager.selected()!==entry)return;
+      if(points.length)setForkPicker({entry,points,index:0,requestId,nextCursor});
+      else entry.store.addNotice("没有可分叉的已完成回复");
+    }catch(e){entry.store.addNotice(e instanceof Error?e.message:"无法分叉");}
+    finally{forkBusy.current=false;}
+  }
   const selectedState = selected.store.getSnapshot();
   const todo = [...selectedState.liveEvents].reverse().find(function todo(event) { return event.type === "todo_updated"; });
   const stage = todo?.type === "todo_updated" ? todo.todos.find(function active(item) { return item.status === "in_progress"; })?.activeForm : undefined;
@@ -150,10 +168,7 @@ export function CliSessionWorkspace(props: Omit<ComponentProps<typeof CliTuiApp>
   }
 
   /** 根路由按接收时模式处理一次输入，异步目录只回放同代次列表按键。 */
-  function handleSessionList(value: string, key: Key): void {
-    if (submittingRef.current) { if (key.ctrl && value === "c") props.onRequestInterrupt(); return; }
-    if (key.ctrl && value === "c" && modeRef.current.focused) { props.onRequestInterrupt(); return; }
-    if (key.ctrl && value === "t") {
+  function openSessions(){
       const approvalFocused = approvalRef.current !== undefined;
       approvalRef.current = undefined; setApproval(undefined);
       requestsOnlyRef.current = false; setRequestsOnly(false);
@@ -171,6 +186,29 @@ export function CliSessionWorkspace(props: Omit<ComponentProps<typeof CliTuiApp>
           for (const item of keys) handleSessionList(item.value, item.key);
         }).catch(function failed() { selected.store.addNotice("历史目录暂不可用"); }).finally(function release() { if (modeRef.current.epoch === epoch) directoryLoadingRef.current = false; });
       }
+  }
+  function handleSessionList(value: string, key: Key): void {
+    if(forkPicker){
+      if(forkBusy.current)return;
+      if(key.escape)setForkPicker(undefined);
+      if(key.downArrow && forkPicker.index===forkPicker.points.length-1 && forkPicker.nextCursor!==undefined){
+        forkBusy.current=true;
+        void props.manager.listForkPoints({sessionId:forkPicker.entry.sessionId,cursor:forkPicker.nextCursor,limit:25}).then(function append(page){
+          setForkPicker({...forkPicker,points:[...forkPicker.points,...page.items],index:forkPicker.index+(page.items.length?1:0),nextCursor:page.nextCursor,requestId:randomUUID()});
+        }).catch(function failed(e){setForkPicker({...forkPicker,error:e.message});}).finally(function done(){forkBusy.current=false;});
+        return;
+      }
+      if(key.upArrow||key.downArrow)setForkPicker({...forkPicker,index:Math.min(forkPicker.points.length-1,Math.max(0,forkPicker.index+(key.downArrow?1:-1))),requestId:randomUUID()});
+      if(key.return){
+        forkBusy.current=true;
+        void props.manager.fork(forkPicker.entry,forkPicker.points[forkPicker.index].turnId,forkPicker.requestId).then(function opened(){setForkPicker(undefined);}).catch(function failed(e){setForkPicker({...forkPicker,error:e.message});}).finally(function done(){forkBusy.current=false;});
+      }
+      return;
+    }
+    if (submittingRef.current) { if (key.ctrl && value === "c") props.onRequestInterrupt(); return; }
+    if (key.ctrl && value === "c" && modeRef.current.focused) { props.onRequestInterrupt(); return; }
+    if (key.ctrl && value === "t") {
+      openSessions();
       return;
     }
     if (directoryLoadingRef.current && managementRef.current && modeRef.current.focused && !key.ctrl && !key.escape && value !== "\u001b") {
@@ -272,14 +310,16 @@ export function CliSessionWorkspace(props: Omit<ComponentProps<typeof CliTuiApp>
     <Box flexDirection="column" flexGrow={1} overflow="hidden">{sidebarRows.slice(listOffset, listOffset + visibleRows).map(function row(item, localIndex) { return <Text key={listOffset + localIndex} inverse={listFocused && item.sessionIndex >= 0 && item.sessionIndex === index} wrap="truncate">{item.text}</Text>; })}</Box>
     <Text wrap="truncate">{listOffset + 1}–{Math.min(sidebarRows.length, listOffset + visibleRows)}/{sidebarRows.length} · {management && props.manager.directoryState().loading ? "加载中" : management && props.manager.directoryState().more ? "PgDn继续加载" : "PgUp/PgDn"}</Text>
   </Box>;
+  const forkPanel=forkPicker && <Box flexDirection="column"><Text>选择分叉回复 · ↑ ↓ 选择 · Enter 创建 · Esc 返回</Text>{forkPicker.points.slice(Math.max(0,forkPicker.index-3),forkPicker.index+5).map(function point(p){return <Text key={p.turnId} inverse={p===forkPicker.points[forkPicker.index]}>{p.turnId} {p.excerpt}</Text>;})}{forkPicker.error&&<Text>{forkPicker.error}</Text>}</Box>;
   return <TuiInlineOutputOwner><Box flexDirection="column" width={columns} height={fullscreen ? Math.max(1, rows - 1) : undefined} overflow="hidden">
-    <Box flexDirection="row" height={fullscreen ? bodyRows : undefined} flexShrink={0} overflow="hidden">
+    {forkPanel}
+    <Box display={forkPicker?"none":"flex"} flexDirection="row" height={fullscreen ? bodyRows : undefined} flexShrink={0} overflow="hidden">
       {!wide && showList && !approval ? list : null}
       <Box flexDirection="column" width={Math.max(1, columns - listWidth)} height={fullscreen ? bodyRows : undefined} display={!wide && showList && !approval ? "none" : "flex"}>
         {[selected].map(function currentSession(entry) {
-          const visible = true;
+          const visible = !forkPicker;
           return <Box key={entry.sessionId} display={visible ? "flex" : "none"} flexDirection="column">
-            <CliTuiApp {...props} sessionTitle={entry.title} interactionLabel={getCliInteractionLabel(entry.executionView)} inlineOutputKey={entry.sessionId} bindInputHandler={function bindCurrentSessionInput(handle) { activeInputRef.current = { sessionId: entry.sessionId, handle }; if (handle && !modeRef.current.focused && !approvalRef.current) { const keys = queuedKeysRef.current; queuedKeysRef.current = []; for (const item of keys) if (item.sessionId === entry.sessionId) forwardInput(item.value, item.key); } }} viewState={entry.viewState} store={entry.store} controller={entry.controller} initial={entry.sessionId === initialSessionId.current && !entry.viewState.initialStarted ? props.initial : undefined} closeWhenIdle={false} visible={visible} inputActive={visible && !listFocused && !approval} escapeClosesPanel={showList} canReceiveInput={function acceptsCurrentInput(value, key) { const reservedKey = (key?.escape || value === "\u001b") && isPanelVisible() || key?.ctrl && (value === "t" || value === "a" || value === "l"); return !submittingRef.current && !approvalRef.current && (!consumedInputRef.current || forwardingInputRef.current) && !reservedKey && !modeRef.current.focused && props.manager.selected().sessionId === entry.sessionId; }} onDraftAttachmentsChange={function attachmentsChanged(names) { setDraftAttachments(function update(current) { return (current[entry.sessionId] ?? []).join("\0") === names.join("\0") ? current : { ...current, [entry.sessionId]: names }; }); }} onTerminalSizeChange={undefined} availableColumns={Math.max(1, columns - listWidth)} availableRows={bodyRows} onResult={function fixedResult(result) { props.manager.handleResult(entry, result); props.onResult(result); }} />
+            <CliTuiApp {...props} openFork={openFork} openSessions={openSessions} sessionTitle={entry.title} interactionLabel={getCliInteractionLabel(entry.executionView)} inlineOutputKey={entry.sessionId} bindInputHandler={function bindCurrentSessionInput(handle) { activeInputRef.current = { sessionId: entry.sessionId, handle }; if (handle && !modeRef.current.focused && !approvalRef.current) { const keys = queuedKeysRef.current; queuedKeysRef.current = []; for (const item of keys) if (item.sessionId === entry.sessionId) forwardInput(item.value, item.key); } }} viewState={entry.viewState} store={entry.store} controller={entry.controller} initial={entry.sessionId === initialSessionId.current && !entry.viewState.initialStarted ? props.initial : undefined} closeWhenIdle={false} visible={visible} inputActive={visible && !forkPicker && !listFocused && !approval} escapeClosesPanel={showList} canReceiveInput={function acceptsCurrentInput(value, key) { const reservedKey = (key?.escape || value === "\u001b") && isPanelVisible() || key?.ctrl && (value === "t" || value === "a" || value === "l"); return !forkPicker && !submittingRef.current && !approvalRef.current && (!consumedInputRef.current || forwardingInputRef.current) && !reservedKey && !modeRef.current.focused && props.manager.selected().sessionId === entry.sessionId; }} onDraftAttachmentsChange={function attachmentsChanged(names) { setDraftAttachments(function update(current) { return (current[entry.sessionId] ?? []).join("\0") === names.join("\0") ? current : { ...current, [entry.sessionId]: names }; }); }} onTerminalSizeChange={undefined} availableColumns={Math.max(1, columns - listWidth)} availableRows={bodyRows} onResult={function fixedResult(result) { props.manager.handleResult(entry, result); props.onResult(result); }} />
           </Box>;
         })}
       </Box>
@@ -296,6 +336,6 @@ export function CliSessionWorkspace(props: Omit<ComponentProps<typeof CliTuiApp>
     {recoveryCards.filter(function focused(card) { return approval?.retry && approval.sessionId === card.sessionId; }).map(function retry(card) { return <Text wrap="truncate" key={JSON.stringify([card.sessionId, card.turnId, card.approvalId])}>{card.entry.title} · {getCliInteractionLabel(card.entry.executionView)} · {approval?.retry && approval.sessionId === card.sessionId ? "Enter重试原决定 · Esc返回输入" : "Ctrl+A聚焦重试"}</Text>; })}
     {related.some(function pending(entry) { return entry.store.getSnapshot().pendingApproval !== undefined; }) ? <Text wrap="truncate">关联任务等待审批 · Ctrl+A原地处理</Text> : null}
     {refreshingApproval ? <Text wrap="truncate">正在刷新当前审批 · 旧请求不可操作</Text> : null}
-    <Text wrap="truncate">Ctrl+A审批/回答 · Ctrl+T会话 · Ctrl+L{selected.historyMore ? "加载历史页" : "刷新新增"} · /resume恢复 · Ctrl+C退出</Text>
+    <Text wrap="truncate">Ctrl+A审批/回答 · Ctrl+T或 /sessions 会话 · /history 历史与完整Diff · Ctrl+L{selected.historyMore ? "加载历史页" : "刷新新增"} · /resume恢复 · Ctrl+C退出</Text>
   </Box></TuiInlineOutputOwner>;
 }

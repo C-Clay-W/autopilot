@@ -5,13 +5,17 @@
 
 interface SelectedSkillChipProps {
   name: string;
+  inline?: boolean;
   pinned?: boolean;
   onRemove: () => void;
   onTogglePin: () => void;
 }
 
 /** 渲染一枚可移除、可固定的直角 Skill Chip。 */
-export default function SelectedSkillChip({ name, pinned = false, onRemove, onTogglePin }: SelectedSkillChipProps) {
+export default function SelectedSkillChip({ name, inline = false, pinned = false, onRemove, onTogglePin }: SelectedSkillChipProps) {
+  if(inline)return <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent/15 px-2 py-1 text-xs font-medium text-accent">
+    <button type="button" aria-pressed={pinned} title={pinned?"取消固定":"固定 Skill"} onClick={onTogglePin}>{pinned?"📌 ":""}/{name}</button>
+    <button type="button" aria-label={"移除 "+name} onClick={onRemove}>×</button></span>;
   return (
     <span className={`inline-flex items-center gap-1 border-2 border-ink px-2 py-1 text-xs ${pinned ? "bg-accent text-ink-on-dark" : "bg-card"}`}>
       <span>{pinned ? "📌 " : ""}{name}</span>

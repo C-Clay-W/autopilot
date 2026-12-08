@@ -1,18 +1,22 @@
 /** Turn Presentation：按 Thinking、Tool、Approval、Answer、Evidence、Turn Summary 分区渲染共享安全状态。 */
 "use client";
 
-import { groupWebObservations, type WebTimelineItem, type WebToolActivity } from "../web-observation-groups";
+import { groupWebObservations, sameWorkToolFailure, workFileFailureReason, type WebTimelineItem, type WebToolActivity } from "../web-observation-groups";
+import { useWorkProcessTransition } from "../../../../desktop/plugins/work-session/work-process-transition";
+import { Terminal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { WebTurnFailure } from "../../../lib/runtime-host/web-turn-failure";
 import type { AgentTerminationView } from "@autopilot-agent/core";
+import {WorkPrompt} from "./WorkPrompt";
 import MarkdownRenderer from "../../components/MarkdownRenderer";
 import ActivityIndicator from "./ActivityIndicator";
 import PromptMessage from "./PromptMessage";
 import { conversationUrl } from "../conversation-target";
-import TodoListCard from "./TodoListCard";
 import ApprovalCard from "./ApprovalCard";
+import WorkQuestionAnswers from "./WorkQuestionAnswers";
 import AskUserQuestionCard, { type UserQuestionAnswerDraft } from "./AskUserQuestionCard";
+import { ToolGroupIcon, ThinkingIcon } from "./ProcessIcons";
 import ToolCard, { collapseRepeatedToolNames, ToolNameLabel } from "./ToolCard";
 import type { WebActivityState } from "../../../lib/runtime-host/web-activity";
 import WorkPreviewResultActions from "./WorkPreviewResultActions";
@@ -28,6 +32,7 @@ import {
   type ApprovalItem,
   type ThinkingItem,
   type ToolGroupItem,
+  type ToolCallItem,
   type TurnSummaryItem,
   type TimelineItem,
   type UndoItem,
@@ -42,7 +47,10 @@ function belongsToTurn(item: WebTimelineItem, turnId: string): item is TurnTimel
 }
 
 interface TurnPresentationProps {
+  artifacts?:string[];
+  renderAttachments?:(attachments:import("../chat-page-types").Message["attachments"])=>ReactNode;
   workspaceId?: string;
+  questionsUrl?: string;
   uiContinuation?: UiContinuation;
   state: AgentPresentationState;
   turnId: string;
@@ -57,6 +65,7 @@ interface TurnPresentationProps {
   ragEvidence?: boolean;
   /** 同一 Turn 从可恢复 checkpoint 继续后，在收到新的终态事件前隐藏上一轮 Summary。 */
   isResuming?: boolean;
+  manualStop?: boolean;
   activity?: WebActivityState;
   /** 打开同一 Work Session 中由安全工具事实引用的后台 Job。 */
   onOpenBackgroundJob?: (jobId: string) => void;
@@ -112,11 +121,7 @@ function needsSettingsEntry(code: WebTurnFailure["code"]): boolean {
   return code === "MISSING_CREDENTIAL" || code === "PROVIDER_CONFIGURATION_INVALID";
 }
 
-/** 根据工具组展开状态绘制 12px 文件夹图标，固定 viewBox 防止展开前后基线错位。 */
-function ToolGroupIcon({ expanded }: { expanded: boolean }) {
-  if (expanded) return <svg className="h-3 w-3 shrink-0 text-accent" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="M1.25 3h3l1.1 1.25h5.4v1.2H1.25z" /><path d="M1.25 5.45h9.5L9.7 10.25H1.25z" /></svg>;
-  return <svg className="h-3 w-3 shrink-0 text-accent" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="M1.25 2.25h3l1.1 1.5h5.4v6H1.25z" /><path d="M1.25 3.75h9.5" /></svg>;
-}
+
 
 /** 返回工具组的紧凑过程说明，阶段总结优先且保留组内调用数量。 */
 function getToolGroupText(content: string | undefined, callCount: number, toolNames: string[]): string {
@@ -144,32 +149,37 @@ function getFollowingToolNames(timeline: WebTimelineItem[], state: AgentPresenta
   return names;
 }
 
-/** 复用工具组展开视图承载连续活动段，仅活动中的末段启用扫描。 */
-function ToolGroup({ group, state, content, active = false, workspaceId }: { group: ToolGroupItem | WebToolActivity; state: AgentPresentationState; content?: string; active?: boolean; workspaceId?: string }) {
+/** 连续工具活动使用终端图标，当前执行步骤的标题提供文字扫描。 */
+function ToolGroup({ group, state, content, work = false, activeStepId, workspaceId, showThinking = true, progressTail }: { group: ToolGroupItem | WebToolActivity; state: AgentPresentationState; content?: string; work?: boolean; activeStepId?: string; workspaceId?: string; showThinking?: boolean; progressTail?: string }) {
   const [expanded, setExpanded] = useState(false);
   const tools = new Map(selectToolCalls(state, group.turnId).map(function entry(call) { return [call.callId, call]; }));
-  const calls = group.toolCallIds.map(function find(id) { return tools.get(id)!; });
-  const latest = calls[calls.length - 1];
+  const calls = group.toolCallIds.flatMap(function find(id) { const call = tools.get(id); return call ? [call] : []; });
   const activity = group.kind === "web_tool_activity";
+  const steps = activity ? (group.steps ?? calls).filter(function show(step) { return showThinking || step.kind !== "thinking"; }) : calls;
+  const activeStep = activeStepId ? steps.find(function current(step) { return step.id === activeStepId; }) : undefined;
+  const latest = activeStep?.kind === "tool_call" ? activeStep : calls.at(-1);
   const approvalTargets = latest?.observation?.approvalTargets;
+  const commands = activity && calls.some(function command(call) { return call.toolName === "run_command"; });
   const progress = latest ? selectToolProgress(state, latest) : undefined;
-  const contentId = `tool-group-${group.id}`;
+  const contentId = "tool-group-" + group.id;
+  /** 当前组只展开自己的安全子节点，保持思考与调用原序。 */
+  function toggleExpanded(): void { setExpanded(!expanded); }
 
-  /** 切换当前确定性工具组的局部明细视图，不改共享 Presentation 语义或顺序。 */
-  function toggleExpanded(): void {
-    setExpanded(!expanded);
-  }
-
-  let title = getToolGroupText(content, calls.length, calls.map(function getToolName(call) { return call.toolName; }));
+  let title = getToolGroupText(content, calls.length, calls.map(function toolName(call) { return call.toolName; }));
   if (activity) {
-    const action = progress?.action === "执行工具操作" ? undefined : progress?.action;
-    title = approvalTargets?.length ? "子会话等待审批，需要人为介入" : `${latest.resultSummary || action || getPresentationCopy(latest.titleKey)} · ${calls.length} 次`;
+    const action = latest && (progress?.action || getPresentationCopy(latest.titleKey));
+    const current = activeStep?.kind === "thinking" ? activeStep.summary :
+      [...new Set([action, latest?.target, activeStep ? progressTail : latest?.resultSummary].filter(Boolean))].join(" · ");
+    title = approvalTargets?.length ? "子会话等待审批，需要人为介入" : current || (steps.at(-1)?.kind === "thinking" ? (steps.at(-1) as ThinkingItem).summary : "正在思考");
+    if (commands && !activeStep && !approvalTargets?.length) title = "Ran commands" + (current ? " · " + current : "");
+    if (calls.length) title += " · " + calls.length + " 次调用";
   }
-  const running = activity ? active : group.state === "running";
+  const running = activity ? Boolean(activeStep) : group.state === "running";
+  const leaving = useWorkProcessTransition(title, activity && running);
+  if (activity && !steps.length) return null;
   return (
-    <section className="mt-1 text-xs" data-tool-activity={activity ? group.id : undefined}>
+    <section data-reading-anchor={"group:"+(group.toolCallIds[0] ?? group.id)} className="mt-1 text-xs" data-tool-activity={activity ? group.id : undefined}>
       <div className="relative flex items-center">
-      {activity && running && <ActivityIndicator variant="scan" running />}
       <button
         type="button"
         onClick={toggleExpanded}
@@ -178,23 +188,35 @@ function ToolGroup({ group, state, content, active = false, workspaceId }: { gro
         aria-controls={contentId}
         className="flex w-full items-center gap-2 py-0.5 text-left hover:bg-ink/10"
       >
-        <ToolGroupIcon expanded={expanded} />
-        <span className="flex min-w-0 flex-1 items-center gap-1">
-          <span className="min-w-0 truncate text-ink" title={title}>{activity ? title : <ToolNameLabel text={title} toolNames={calls.map(function getToolName(call) { return call.toolName; })} appendMissing />}</span>
+        {(activity || work) ? (calls.length ? <Terminal size={14} className="shrink-0" aria-hidden="true" /> : <ThinkingIcon />) : <ToolGroupIcon expanded={expanded} />}
+        <span className="relative flex min-w-0 flex-1 items-center gap-1">
+          {leaving && <span aria-hidden="true" className="work-active-out pointer-events-none absolute inset-x-0 truncate motion-reduce:hidden">{leaving}</span>}
+          <span key={activity && running ? title : undefined} className={"min-w-0 truncate "+(activity ? running ? "work-active-label text-ink" : "text-muted" : "text-ink")} title={title}>{activity ? title : <ToolNameLabel text={title} toolNames={calls.map(function getToolName(call) { return call.toolName; })} appendMissing />}</span>
           <span className="shrink-0 text-muted text-[1.3em]" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
         </span>
         <span className={running ? "shrink-0 text-accent" : "shrink-0 text-muted"} title={running ? "正在执行" : "已完成"} aria-hidden="true">{running ? "·" : "✓"}</span>
       </button>
       {activity && workspaceId && approvalTargets?.map(function target(id) { return <Link key={id} href={conversationUrl(workspaceId, id)} className="relative ml-2 shrink-0 text-accent underline">进入子会话</Link>; })}
       </div>
-      <div id={contentId} className="ml-6" hidden={!expanded}>{calls.map(function history(call) { return call.observation?.approvalTargets?.length ? <p key={call.callId} className="py-1 text-muted">子会话等待审批，需要人为介入</p> : <ToolCard key={call.callId} tool={call} />; })}</div>
+      <div id={contentId} className="ml-6" hidden={!expanded}>{steps.map(function history(step) {
+        if (step.kind === "thinking") return <ThinkingSummary key={step.id} item={step} toolNames={[]}/>;
+        return step.observation?.approvalTargets?.length ? <p key={step.callId} className="py-1 text-muted">子会话等待审批，需要人为介入</p>
+          : <ToolCard key={step.callId} tool={step} autoRevealDiff={!activity} />;
+      })}</div>
     </section>
   );
 }
 
-/** 绘制无工具动作关联的阶段总结图标，避免将其误解为工具标签。 */
-function ThinkingIcon() {
-  return <svg className="h-4 w-4 shrink-0 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="M12 3.5a6 6 0 0 0-3.6 10.8c.8.6 1.1 1.4 1.1 2.2h5c0-.8.3-1.6 1.1-2.2A6 6 0 0 0 12 3.5Z" /><path d="M9.5 20.5h5M10 17.5h4" /></svg>;
+
+
+/** 失败组以原始调用顺序展示逐项安全细节。 */
+function WorkToolFailures({ calls }: { calls: ToolCallItem[] }) {
+  const tool = calls[0];
+  const reason = workFileFailureReason(tool) ?? tool.errorCode;
+  return <details className="text-xs" data-reading-anchor={"group:" + tool.callId}>
+    <summary className="cursor-pointer text-error">{calls.length} 次{tool.toolName === "edit_file" ? "文件编辑失败" : " " + tool.toolName + " 失败"} · {reason}</summary>
+    <div className="pl-4">{calls.map(function detail(tool) { return <ToolCard key={tool.id} tool={tool} autoRevealDiff={false} initiallyExpanded />; })}</div>
+  </details>;
 }
 
 /** 渲染不含模型原始思维链的单条安全 Thinking 摘要。 */
@@ -209,8 +231,8 @@ function ThinkingSummary({ item, toolNames }: { item: ThinkingItem; toolNames: s
 }
 
 /** 将已重置的安全回答按既有正文样式保留在时间线，过程通道只影响数据归属。 */
-function ProcessAnswer({ content, onOpenInPreview }: { content: string; onOpenInPreview?: (url: string, signal: AbortSignal) => Promise<string | undefined> }) {
-  return <section className="mt-3"><MarkdownRenderer content={content} onOpenInPreview={onOpenInPreview} /></section>;
+function ProcessAnswer({ content, work, onOpenInPreview }: { content: string; work?: boolean; onOpenInPreview?: (url: string, signal: AbortSignal) => Promise<string | undefined> }) {
+  return <section className="mt-3"><MarkdownRenderer content={content} work={work} onOpenInPreview={onOpenInPreview} /></section>;
 }
 
 /** 渲染共享 reducer 生成的 Turn 结构化结束摘要。 */
@@ -244,9 +266,9 @@ function UserQuestionAnswerSummary({ item }: { item: UserQuestionItem }) {
 }
 
 /** 渲染指定 Turn 的完整安全时间线，各分区不混入原始 Runtime 字段。 */
-export default function TurnPresentation({ workspaceId, state, turnId, showThinking, evidence, failure, termination, settingsHref = "/settings", disabled, readOnly = false, productMode = "work", ragEvidence = false, isResuming = false, activity, onOpenBackgroundJob, workPreview, uiContinuation, onApprovalDecision, onUserQuestionSubmit, onUserQuestionCancel }: TurnPresentationProps) {
+export default function TurnPresentation({artifacts, renderAttachments, workspaceId, questionsUrl, state, turnId, showThinking, evidence, failure, termination, settingsHref = "/settings", disabled, readOnly = false, productMode = "work", ragEvidence = false, isResuming = false, manualStop = false, activity, onOpenBackgroundJob, workPreview, uiContinuation, onApprovalDecision, onUserQuestionSubmit, onUserQuestionCancel }: TurnPresentationProps) {
   const sourceTimeline = selectTurnTimeline(state, turnId);
-  const timeline = (productMode === "work" ? groupWebObservations(sourceTimeline, selectToolCalls(state, turnId)) : sourceTimeline).filter((item): item is TurnTimelineItem => belongsToTurn(item, turnId) && (productMode !== "chat" || !["approval", "user_question", "undo", "todo", "input_notice"].includes(item.kind)));
+  const timeline = (productMode === "work" ? groupWebObservations(sourceTimeline, selectToolCalls(state, turnId), true) : sourceTimeline).filter((item): item is TurnTimelineItem => belongsToTurn(item, turnId) && (productMode !== "chat" || !["approval", "user_question", "undo", "todo", "input_notice"].includes(item.kind)));
   const turnSummary = timeline.find((item): item is TurnSummaryItem => item.kind === "turn_summary");
   // 仅以同轮最后完成的审批工具结果与终态码共同确认用户拒绝，缺少顺序事实时保守显示失败。
   const finishedTools = state.items.filter(function finished(item) { return item.kind === "tool_call" && item.turnId === turnId && item.completedAt && item.errorCode !== "TOOL_NOT_EXECUTED_AFTER_DENIAL"; });
@@ -256,10 +278,9 @@ export default function TurnPresentation({ workspaceId, state, turnId, showThink
   const userDenied = productMode === "work" && turnSummary?.state === "failed" && failure?.diagnostic.code === "TOOL_DENIED"
     && lastTool?.state === "denied" && lastTool.errorCode === "APPROVAL_REQUIRED"
     && state.items.some(function matchingApproval(item) { return item.kind === "approval" && item.turnId === turnId && item.callId === lastTool.callId && item.state === "resolved"; });
-  let backgroundJobId: string | undefined;
-  selectToolCalls(state, turnId).forEach(function findStartedJob(item) {
-    if (item.kind === "tool_call" && item.state === "completed" && item.job?.action === "start" && item.job.jobId) backgroundJobId = item.job.jobId;
-  });
+  const backgroundJobId = selectToolCalls(state, turnId).reduce<string | undefined>(function lastStartedJob(id, item) {
+    return item.state === "completed" && item.job?.action === "start" && item.job.jobId ? item.job.jobId : id;
+  }, undefined);
   const hasRequiredUserQuestion = timeline.some(function findRequiredUserQuestion(item) {
     return item.kind === "user_question" && item.state === "required";
   });
@@ -268,10 +289,38 @@ export default function TurnPresentation({ workspaceId, state, turnId, showThink
   const activeTool = activeItem?.kind === "tool_call" ? activeItem : undefined;
   const turnActivity = activity?.turnId === turnId ? activity : undefined;
   const isRunning = !readOnly && !failure && Boolean(disabled) && state.turnId === turnId && (!turnSummary || isResuming || hasRequiredUserQuestion);
-  const lastActivityItem = timeline.filter(function ordered(item) { return item.kind !== "todo"; }).at(-1);
-  const activeGroup = isRunning && lastActivityItem?.kind === "web_tool_activity" ? lastActivityItem.id : undefined;
+  // 按当前步骤定位正在运行的组，即使正文、输入或其他时间线内容排在它之后。
+  const activeStepId = isRunning && (activeOperation?.kind === "tool" || activeOperation?.kind === "thinking") ? activeOperation.id : undefined;
+  const failedCalls = new Map<string, ToolCallItem[]>();
+  if (productMode === "work") {
+    let prior: ToolCallItem | undefined;
+    let group: ToolCallItem[] | undefined;
+    for (const item of timeline) {
+      if (item.kind === "tool_call" && prior && sameWorkToolFailure(prior, item)) {
+        group ??= [prior];
+        group.push(item);
+        failedCalls.set(prior.id, group);
+        failedCalls.set(item.id, group);
+      } else group = undefined;
+      prior = item.kind === "tool_call" ? item : undefined;
+    }
+  }
   const hideTurnSummary = isResuming || hasRequiredUserQuestion;
   const executionClock = state.executionByTurn?.[turnId];
+  const work = productMode === "work";
+  const completed = turnSummary?.state === "completed";
+  const stopped = turnSummary?.state === "interrupted" && manualStop;
+  const fold = work && !isResuming && !isRunning && (completed ? "completed" : stopped ? "stopped" : undefined);
+  const [disclosure, setDisclosure] = useState<{ fold: string; open: boolean }>();
+  const expanded = !fold || (disclosure?.fold === fold ? disclosure.open : fold === "stopped");
+  const seconds = turnSummary?.durationMs === undefined ? undefined : Math.floor(turnSummary.durationMs / 1000);
+  const elapsed = seconds === undefined ? undefined : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+  const lastAnswer = timeline.findLast(function final(item) { return item.kind === "assistant_answer" && item.channel === "final"; });
+  const hasProcess = timeline.some(function process(item) {
+    return !["turn_summary", "todo", "context_notice", "undo"].includes(item.kind) && item !== lastAnswer;
+  });
+  const waiting = activeOperation?.kind === "approval" || activeOperation?.kind === "question";
+  const activityIndicator = <ActivityIndicator work={work} activeOperation={activeOperation} toolStartedAt={activeTool?.startedAt} activity={turnActivity} running={work ? (isRunning || waiting) && !fold : isRunning} elapsedMs={executionClock?.elapsedMs} runningSince={executionClock?.runningSince} resuming={isResuming && executionClock?.runningSince === undefined} />;
   /** 结果尾部只在稳定终态区出现：运行中、恢复中、失败、终止与等待回答都不提供正常结果入口（AC-8）。 */
   const showResultArea = Boolean(workPreview) && !readOnly && productMode === "work" && !failure && !termination && !isResuming && !hasRequiredUserQuestion;
   /** 本轮最终结果交付；只读历史与 Chat 不渲染结果尾部操作。 */
@@ -279,40 +328,49 @@ export default function TurnPresentation({ workspaceId, state, turnId, showThink
 
   return (
     <div className="space-y-2">
+      {work && activityIndicator}
+      {fold && <div className="text-xs text-muted">{hasProcess ? <button type="button" data-work-history-fold aria-expanded={expanded} className="inline-flex items-center gap-2 hover:text-ink" onClick={function toggle() { setDisclosure({ fold, open: !expanded }); }}>
+        {elapsed ? (stopped ? "Stoped for " : "Worked for ") + elapsed : stopped ? "已停止" : "已完成"} <span aria-hidden="true">{expanded ? "▴" : "▾"}</span>
+      </button> : (elapsed ? (stopped ? "Stoped for " : "Worked for ") + elapsed : stopped ? "已停止" : "已完成")}</div>}
       {timeline.map(function renderTimelineItem(item, index) {
         const previousItem = timeline[index - 1];
         const nextItem = timeline[index + 1];
+        if (!expanded && item !== lastAnswer && item.kind !== "undo" && item.kind !== "input_notice") return null;
         if (item.kind === "todo") return null;
         if (item.kind === "ui_document") return productMode === "chat" ? <InteractiveUIBlock key={item.id} item={item} continuation={uiContinuation} /> : null;
-        if (item.kind === "web_tool_activity") return <ToolGroup key={item.id} group={item} state={state} active={activeGroup === item.id} workspaceId={workspaceId} />;
+        if (item.kind === "web_tool_activity") return <ToolGroup key={item.id} group={item} state={state} activeStepId={activeStepId} workspaceId={workspaceId} showThinking={showThinking} progressTail={turnActivity?.progressTail} />;
         if (item.kind === "input_notice" && item.origin?.purpose === "reporting_agreement") return showThinking ? <details key={item.id} className="text-xs text-muted"><summary className="cursor-pointer">内部汇报约定</summary><p className="whitespace-pre-wrap">{item.content}</p></details> : null;
-        if (item.kind === "input_notice" && item.content !== undefined) return <section key={item.id} className="mt-3 flex justify-end"><div className="max-w-[80%]"><PromptMessage fromThread={item.origin?.kind === "thread"}><p className="whitespace-pre-wrap break-words">{item.content}</p><p className="mt-1 text-xs text-muted">{item.delivery === "queue" ? "排队" : "引导"} · {item.cancelled ? "已取消" : item.state === "queued" ? "等待当前步骤结束" : "已接收"}</p></PromptMessage></div></section>;
+        if (item.kind==="input_notice" && !item.origin && (item.cancelled || item.state!=="consumed"))return null;
+        if (item.kind === "input_notice" && item.content !== undefined) return <section key={item.id} data-work-prompt={item.inputId} data-prompt-preview={item.content} className="mt-3 flex justify-end"><div className="max-w-[80%]"><PromptMessage fromThread={item.origin?.kind === "thread"}>{renderAttachments?.((item as typeof item & {attachments?:import("../chat-page-types").Message["attachments"]}).attachments)}<WorkPrompt files={(item as typeof item & {fileMentions?:{path:string;start:number}[]}).fileMentions} content={item.content} skills={(item as typeof item & {selectedSkills?:import("../chat-page-types").SelectedSkill[]}).selectedSkills}/>{item.origin && <p className="mt-1 text-xs text-muted">{item.delivery === "queue" ? "排队" : "引导"} · {item.cancelled ? "已取消" : item.state === "queued" ? "等待当前步骤结束" : "已接收"}</p>}</PromptMessage></div></section>;
         if (item.kind === "thinking") {
           if (!showThinking) return null;
           const followingToolNames = getFollowingToolNames(timeline, state, index);
           if (nextItem?.kind === "tool_call") return <ToolCard key={nextItem.id} tool={nextItem} content={item.summary} toolNames={followingToolNames} />;
-          if (nextItem?.kind === "tool_group") return <ToolGroup key={nextItem.id} group={nextItem} state={state} content={item.summary} />;
+          if (nextItem?.kind === "tool_group") return <ToolGroup key={nextItem.id} group={nextItem} state={state} content={item.summary} work={work} />;
           return <ThinkingSummary key={item.id} item={item} toolNames={followingToolNames} />;
         }
-        if (item.kind === "tool_call") return showThinking && previousItem?.kind === "thinking" ? null : <ToolCard key={item.id} tool={item} />;
-        if (item.kind === "tool_group") return showThinking && previousItem?.kind === "thinking" ? null : <ToolGroup key={item.id} group={item} state={state} />;
+        if (item.kind === "tool_call") {
+          const failures = failedCalls.get(item.id);
+          if (failures) return failures[0] === item ? <WorkToolFailures key={item.id} calls={failures}/> : null;
+          return !work && showThinking && previousItem?.kind === "thinking" ? null : <ToolCard key={item.id} tool={item} autoRevealDiff={!work} />;
+        }
+        if (item.kind === "tool_group") return showThinking && previousItem?.kind === "thinking" ? null : <ToolGroup key={item.id} group={item} state={state} work={work} />;
         if (item.kind === "approval" && readOnly) return <p key={item.id} className="text-xs text-muted">历史审批记录（仅查看）</p>;
         if (item.kind === "approval") return item.state === "required" ? <ApprovalCard key={item.approvalId} approval={item} disabled={disabled} onDecision={(decision) => onApprovalDecision(item, decision)} /> : null;
         if (item.kind === "user_question" && readOnly) return <p key={item.id} className="text-xs text-muted">历史提问记录（仅查看）</p>;
-        if (item.kind === "user_question") return item.state === "required" ? <AskUserQuestionCard key={item.id} question={item} disabled={disabled} onSubmit={(answers) => onUserQuestionSubmit(item, answers)} onCancel={onUserQuestionCancel} /> : item.state === "answered" ? <UserQuestionAnswerSummary key={item.id} item={item} /> : null;
+        if (item.kind === "user_question") return item.state === "required" ? <AskUserQuestionCard key={item.id} question={item} disabled={disabled} allowSupplement={productMode==="work"} onSubmit={(answers) => onUserQuestionSubmit(item, answers)} onCancel={onUserQuestionCancel} /> : item.state === "answered" ? questionsUrl && productMode==="work" ? <WorkQuestionAnswers key={item.id} item={item} url={questionsUrl} /> : <UserQuestionAnswerSummary key={item.id} item={item} /> : null;
         if (item.kind === "undo") return <UndoNotice key={item.transactionId} item={item} />;
         if (item.kind === "assistant_answer") return item.channel === "process"
-          ? <ProcessAnswer key={item.id} content={item.content} onOpenInPreview={workPreview?.onOpenInPreview} />
-          : <section key={item.id} className="mt-3">
-            <MarkdownRenderer content={item.content} ragEvidence={productMode === "chat" && ragEvidence} onOpenInPreview={workPreview?.onOpenInPreview} />
-            {productMode === "work" && backgroundJobId && onOpenBackgroundJob && <button type="button" onClick={function openBackgroundJob() { onOpenBackgroundJob(backgroundJobId); }} className="mt-3 border-2 border-ink bg-card px-3 py-1.5 text-xs font-semibold hover:bg-ink hover:text-ink-on-dark">查看后台任务</button>}
+          ? <ProcessAnswer key={item.id} content={item.content} work={work} onOpenInPreview={workPreview?.onOpenInPreview} />
+          : <section key={item.id} data-reading-anchor={"answer:"+item.id} className="mt-3">
+            <div data-work-answer={productMode==="work"?turnId:undefined}><MarkdownRenderer work={work} streaming={isRunning} artifacts={productMode==="work"?artifacts??Array.from(new Set(selectToolCalls(state,turnId).flatMap(function artifact(call){return call.state==="completed" && call.target && (call.diff || call.toolName==="write_file" || call.toolName==="edit_file")?[call.target]:[];}))):undefined} content={item.content} ragEvidence={productMode === "chat" && ragEvidence} onOpenInPreview={workPreview?.onOpenInPreview} />
+            </div>{productMode === "work" && !readOnly && backgroundJobId && onOpenBackgroundJob && <button type="button" onClick={function openBackgroundJob() { onOpenBackgroundJob(backgroundJobId); }} className="mt-3 border-2 border-ink bg-card px-3 py-1.5 text-xs font-semibold hover:bg-ink hover:text-ink-on-dark">查看后台任务</button>}
           </section>;
         if (item.kind === "turn_summary") return null;
         return null;
       })}
-      <ActivityIndicator activeOperation={activeOperation} toolStartedAt={activeTool?.startedAt} activity={turnActivity} running={isRunning && !activeGroup} elapsedMs={executionClock?.elapsedMs} runningSince={executionClock?.runningSince} resuming={isResuming && executionClock?.runningSince === undefined} />
+      {!work && activityIndicator}
       {evidence}
-      {timeline.filter(function todo(item): item is Extract<TurnTimelineItem, { kind: "todo" }> { return item.kind === "todo"; }).map(function card(item) { return <TodoListCard key={item.id} item={item} />; })}
       {userDenied ? <p role="status" className="mt-3 text-sm text-muted">用户已拒绝，本次任务已停止。</p> : failure && <section role="alert" className="mt-3 border-2 border-error bg-error/10 px-4 py-3 text-sm"><p className="font-semibold text-error">{getFailureTitle(failure.code)}</p><p className="mt-2 text-ink">{failure.message}</p>{failure.diagnostic.providerHttpStatus !== undefined && <p className="mt-2 text-xs text-muted">HTTP 状态：{failure.diagnostic.providerHttpStatus}</p>}{failure.diagnostic.providerFailureDetail && <p className="mt-2 text-xs text-muted">上游标识：<code>{failure.diagnostic.providerFailureDetail}</code></p>}<p className="mt-2 text-xs text-muted">反馈 ID：<code>{failure.feedbackId}</code></p>{needsSettingsEntry(failure.code) && <Link href={settingsHref} className="mt-3 inline-block border-2 border-ink px-3 py-1.5 font-semibold text-accent hover:bg-ink hover:text-ink-on-dark">前往配置</Link>}</section>}
       {termination && <p role="status" className="mt-3 border-l-2 border-accent bg-accent/5 px-3 py-2 text-xs text-muted">{formatTermination(termination)}</p>}
       {turnDelivery && workPreview && (
@@ -323,7 +381,7 @@ export default function TurnPresentation({ workspaceId, state, turnId, showThink
           onToggle={function togglePreview() { workPreview?.onTogglePreview(turnDelivery.previewId); }}
         />
       )}
-      {!hideTurnSummary && turnSummary && <TurnSummary summary={turnSummary} userDenied={Boolean(userDenied)} />}
+      {!fold && !hideTurnSummary && turnSummary && <TurnSummary summary={turnSummary} userDenied={Boolean(userDenied)} />}
     </div>
   );
 }

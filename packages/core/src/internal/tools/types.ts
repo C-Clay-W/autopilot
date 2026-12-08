@@ -208,10 +208,14 @@ export interface ApprovalDisplayFacts {
   resource?: string;
   risk?: string;
   actionPreview?: string;
+  /** 命令超过摘要预算时提供同一来源的完整脱敏参数。 */
+  commandDetail?:string;
   /** 命令审批的可识别工作目录：本地 facts 提供 canonical 目录（未绑定 workspaceRoot 时为输入原文），用户据此审查实际执行位置。 */
   cwd?: string;
   /** 命令声明外部效果但未声明精确目标（如解释器 -e 脚本）：修改范围无法精确限定，展示层据此给出未知范围提示，不得宣称"仅覆盖精确目标"。 */
   unknownScope?: boolean;
+  /** 本次审批由解析出的工作区外文件目标生成。 */
+  exactExternalFile?:true;
   /**
    * Talk-Plan1022 S3：待审批调用将采用的执行方式（进程类工具由 ToolExecutor 注入）。
    * unisolated 时展示层必须说明"将在当前用户权限下运行，未启用沙箱隔离"——措辞用"将"，
@@ -284,6 +288,11 @@ export interface ToolActionFacts {
   risk?: CommandRisk;
   /** 本地 Runtime 已确定的进程隔离事实，用于审批展示，不由模型或 MCP schema 提供。 */
   executionIsolation?: "sandboxed" | "unisolated";
+  /** 本地解析出的编译器、配置与可选临时目录，仅用于精确授权复核。 */
+  localCommand?:import("./permissions/full-access-command").LocalCommand;
+  windowsOperation?:{kind:"clock"|"move"|"read";program:string;targets:string[];external?:boolean;restriction?:"allow"|"ask"|"deny"};
+  typecheckTargets?:string[];
+  nodeSyntaxCheck?:boolean;
   stableConstraint?: string;
   /** 已完成的本地硬门禁拒绝原因，例如破坏性命令。 */
   hardDenyReason?: string;
@@ -345,6 +354,10 @@ export interface ToolExecutionContext {
   externalExecutionAuthority?: ExternalExecutionAuthority;
   /** 仅由 ToolExecutor 在宿主可信配置 danger-full-access 的单次直执（或未来复用降级审批的消费边界）注入；绕过 ToolExecutor 的调用没有该标志，工具保持 fail-closed。 */
   sandboxExecutionOverride?: "direct";
+  /** 实际启动前重新解析并比对已批准的路径身份。 */
+  localCommand?:ToolActionFacts["localCommand"];
+  windowsOperation?:ToolActionFacts["windowsOperation"];
+  approvedTypecheck?:{cwd:string;targets:string[]};
   /** Session 派生的产品上限，与 Skill 和审批权限无关。 */
   capabilityCeiling?: import("../../runtime/domain/product-mode").CapabilityCeiling;
   workspaceRoot?: string;

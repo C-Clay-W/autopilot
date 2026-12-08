@@ -8,14 +8,20 @@ import { rejectUnscopedWorkRequest } from "@/lib/workspace-host/work-route-bound
 
 import { reconcilePresentationApprovals } from "@autopilot-agent/presentation";
 import { NextResponse } from "next/server";
-import { getSessionMessages, getSessionMeta, deleteSession } from "@/lib/session-store";
-import { cancelActiveTurn, hasActiveTurn } from "@/lib/agent-turn-store";
+import { toSessionMessages, toSessionMeta, getSessionMeta, deleteSession, requireSession } from "@/lib/session-store";
+import {validWorkPath} from "../../../../../desktop/src/shared/work/work-file-path";
+import {stoppedInput} from "@/lib/workspace-host/work-stopped-input";
+import { workModelChanges } from "@/lib/runtime-host/work-model-changes";
+import { loadCore } from "@/lib/core-loader";
 import { getSharedWebRuntime } from "@/lib/composition-root";
-import { toWebTurnDto } from "@/lib/runtime-host/web-ui-dto";
+
 import { projectEvents } from "@/lib/runtime-host/web-message-projection";
 import { replayWebPresentation } from "@/lib/runtime-host/web-presentation-adapter";
-import { restoreWebThreadPrompts } from "@/lib/runtime-host/web-thread-presentation";
+import { readWebCreatedThreads, restoreWebThreadPrompts } from "@/lib/runtime-host/web-thread-presentation";
+import type { WebSessionMessageDto } from "@/lib/runtime-host/web-ui-dto";
 import { getWorkspaceRequestContext } from "@/lib/workspace-host/web-workspace-session";
+import { inheritedWorkLine } from "../../../../../desktop/src/worker/work-fork-history";
+import type { WebForkWithEdits } from "@/lib/runtime-host/web-fork-edits";
 import { restoreWebInputPresentation } from "@/lib/runtime-host/web-input-presentation";
 
 export async function GET(
@@ -27,27 +33,26 @@ export async function GET(
   try {
     const { id } = await params;
     const runtime = await getSharedWebRuntime();
-    const meta = await getSessionMeta(runtime, id);
-    const ports = getWorkspaceRequestContext()?.compositionRoot?.getRuntimePorts?.();
-    const cachedMessages = await getSessionMessages(runtime, id);
+    const session = await requireSession(runtime, id);
+    const meta = toSessionMeta(session);
+    const context = getWorkspaceRequestContext();
+    const ports = context?.compositionRoot?.getRuntimePorts?.();
+    const cachedMessages = toSessionMessages(session);
     const messages = ports ? await restoreWebThreadPrompts(ports, id, cachedMessages) : cachedMessages;
     const inputs = await runtime.inbox.list({ sessionId: id });
     const queuedTurns = new Map(inputs.filter(function queued(input) { return input.delivery === "queue" && input.status === "consumed"; }).map(function key(input) { return [`input:${input.inputId}`, input.turnId]; }));
     const steerInputIds = new Set(inputs.filter(function steer(input) { return input.delivery === "steer"; }).map(function identity(input) { return `input:${input.inputId}`; }));
-    const publicMessages = messages.filter(function unique(message) { return !message.clientRecordId || !steerInputIds.has(message.clientRecordId); }).map((message) => ({
+    const publicMessages: WebSessionMessageDto[] = messages.filter(function unique(message) { return !message.clientRecordId || !steerInputIds.has(message.clientRecordId); }).map((message) => ({
       ...message,
       turnId: message.role === "user" && message.clientRecordId ? queuedTurns.get(message.clientRecordId) ?? message.turnId : message.turnId,
       attachments: message.attachments?.map(({ id: attachmentId, name, mimeType }) => ({ id: attachmentId, name, mimeType })),
     }));
     const state = await runtime.turns.getState({ sessionId: id });
     const checkpoint = state.checkpoint;
-    // 只读查询 Core 最新安全 Context Usage 快照；无数据时为 null，浏览器不得自行重算。
-    const contextUsage = await runtime.turns.getContextUsage({ sessionId: id });
-    // 只读查询最近 Turn 的累计用量汇总；与 contextUsage 同一次装配，浏览器不得自行重算。
-    const turnUsage = await runtime.turns.getTurnUsageSummary({ sessionId: id });
+    const {contextUsage,turnUsage}=await runtime.turns.getUsageSnapshot({sessionId:id});
     // queue 已有真实 persistUserMessage，历史沿用普通用户气泡；只补从未写入该投影的 steer。
     let presentation = restoreWebInputPresentation(replayWebPresentation(state.events), state.events, inputs.filter(function steer(input) { return input.delivery === "steer"; }));
-    const recoverable = await runtime.turns.getRecoverableState({ sessionId: id });
+    const recoverable = state.readOnlyReason || !checkpoint || checkpoint.status==="completed" ? null : await runtime.turns.getRecoverableState({ sessionId: id });
     const executionState = await runtime.turns.getExecutionState({ sessionId: id });
     const execution = executionState ? { turnId: executionState.turnId, status: executionState.status, execution: executionState.execution, waiting: executionState.waiting, result: executionState.result, interactionState: executionState.interaction?.state, continuation: executionState.continuation, lastSeq: executionState.lastSeq } : null;
     if (executionState) { meta.runtimeStatus = executionState.status; meta.activeTurnId = executionState.execution === "active" ? executionState.turnId : undefined; }
@@ -72,7 +77,7 @@ export async function GET(
     const agent = !state.readOnlyReason && shouldExposeAgent
       ? { turnId: recoverable.turnId, status: recoverable.status, recoverable: recoverable.recoverable, approvalId: recoverable.approval?.approvalId, termination: recoverable.termination, execution: recoverable.execution, interactionState: recoverable.interactionState, warning: recoverable.warning, requestId: recoverable.status === "awaiting_user_input" ? executionState?.interaction?.requestId ?? executionState?.continuation?.requestId : undefined, continuation: executionState?.interaction?.continuation ?? executionState?.continuation }
       : undefined;
-    if (!state.readOnlyReason && recoverable?.status === "awaiting_approval" && !publicMessages.some(function hasAssistant(message) { return message.role === "assistant" && message.turnId === recoverable.turnId; })) {
+    if (checkpoint && !state.readOnlyReason && recoverable?.status === "awaiting_approval" && !publicMessages.some(function hasAssistant(message) { return message.role === "assistant" && message.turnId === recoverable.turnId; })) {
       const projection = projectEvents(state.events);
       publicMessages.push({
         type: "message",
@@ -104,19 +109,61 @@ export async function GET(
       assistantTurnIds.add(item.turnId);
     }
     // 仅在上一轮已成功完成时允许页面自动领取遗留输入；失败或中断必须保留给用户显式处理。
-    const canAutoStartNext = !state.readOnlyReason && checkpoint?.status === "completed";
+    const stoppedByPrompt=messages.some(function stop(message){return message.clientRecordId?.startsWith("stop-result:"+checkpoint?.turnId+":");});
+    const canAutoStartNext = !stoppedByPrompt && !state.readOnlyReason && checkpoint?.status === "completed";
     const consumedInputIds = new Set(checkpoint?.consumedInputIds ?? []);
-    const pendingInputs = inputs.filter((input) => (input.status === "pending" || input.status === "claimed") && !consumedInputIds.has(input.inputId)).map((input) => ({
+    const pendingInputs = inputs.filter((input) => !(executionState?.result==="interrupted" && (input.turnId===executionState.turnId || !input.turnId)) && (input.status === "pending" || input.status === "claimed") && !consumedInputIds.has(input.inputId)).map((input) => ({
       inputId: input.inputId,
       clientMessageId: input.clientMessageId,
       delivery: input.delivery,
       status: input.status,
-      content: input.content,
+      fileMentions:input.fileMentions,content: input.displayContent??input.content,
       attachmentCount: input.attachments.length,
       skillCount: input.selectedSkills.length,
       createdAt: input.createdAt,
     }));
-    return NextResponse.json({ meta, messages: publicMessages, presentation, agent, canAutoStartNext, pendingInputs, readOnlyReason: state.readOnlyReason, contextUsage, turnUsage, execution });
+    /** 读取分叉会话继承的消息及冻结修改。 */
+    async function inheritedMessages(){
+      if (!session.forkSource) return [];
+      if (!ports) throw new Error("WORK_FORK_NOT_READY");
+      const snapshot = await loadCore().readScopedForkSnapshot(ports, id) as WebForkWithEdits | null;
+      if (!snapshot) throw new Error("WORK_FORK_NOT_READY");
+      const ends = new Set(snapshot.anchors.map(function endpoint(anchor) { return anchor.historyEnd - 1; }));
+      const embedded = new Set<string>();
+      const rows = snapshot.history.map(function restore(row,index) {
+        const forkTurnId=ends.has(index)?row.turnId:undefined;
+        const reply=row.role==="assistant"?inheritedWorkLine(snapshot,{...row,forkTurnId}):undefined;
+        for(const step of reply?.process??[])if(step.prompt?.id)embedded.add(step.prompt.id);
+        return {...row,content:reply?.content??row.content,selectedSkills:row.skillMentions?.map(function label(m){return {skillRef:m.skillRef,mention:{start:m.start,label:m.label}};}),
+          inherited:true,frozenEdits:reply?.frozenPatch??reply?.diff,forkTurnId,turnId:undefined,
+          frozenReply:reply?{process:reply.process,status:reply.status,terminal:reply.terminal,durationMs:reply.durationMs,stopSource:reply.stopSource}:undefined,
+          attachments:row.attachments?.map(function publicAsset({id,name,mimeType}) { return {id,name,mimeType}; })};
+      });
+      return rows.filter(function visible(row){return !embedded.has(row.id);});
+    }
+    const inherited = await inheritedMessages();
+    const editable=!state.readOnlyReason && executionState?.execution==="inactive" && !executionState.waiting ? stoppedInput(cachedMessages,inputs,state.turn?.id,state.turn?.status,state.events):undefined;
+    const extra=editable && !publicMessages.some(function exists(m){return m.id===editable.id;})?[{...editable,editableAfterStop:true,attachments:editable.attachments?.map(function safe({id,name,mimeType}){return {id,name,mimeType};})}]:[];
+    const manualStops = new Set(messages.flatMap(function marker(row) {
+      return row.clientRecordId?.startsWith("manual-stop:") ? [row.clientRecordId] : [];
+    }));
+    const stoppedTurns = new Map<string, boolean>();
+    for (const { event, turnId, seq } of state.events) {
+      if (event.type === "turn_interrupted") stoppedTurns.set(turnId, manualStops.has("manual-stop:" + turnId + ":" + seq));
+      else if (event.type === "turn_started" || event.type === "turn_completed" || event.type === "turn_failed" || event.type === "turn_limit_reached") stoppedTurns.delete(turnId);
+    }
+    const artifacts=new Map<string,Set<string>>();
+    if(ports?.fileMutationStore)for(const mutation of await ports.fileMutationStore.listBySession(id).catch(function unavailable(){return [];})){
+      const path=mutation.path.replace(/\\/g,"/");
+      if(mutation.sessionId!==id || mutation.status!=="applied" || mutation.operation==="undo" || mutation.beforeSha===mutation.afterSha || !validWorkPath(path))continue;
+      const paths=artifacts.get(mutation.turnId)??new Set<string>();paths.add(path);artifacts.set(mutation.turnId,paths);
+    }
+    const changes=ports ? await workModelChanges(ports,id) : new Map<string,string>();
+    if (ports && context) {
+      const created = await readWebCreatedThreads(ports, context, id, state.events);
+      for (const row of publicMessages) if (row.role === "assistant" && row.turnId && created.has(row.turnId)) row.createdThreads = created.get(row.turnId);
+    }
+    return NextResponse.json({ meta, messages: [...inherited,...publicMessages.map(function annotate(row){if(row.role==="assistant" && row.turnId){if(artifacts.has(row.turnId))row.artifacts=[...artifacts.get(row.turnId)!];row.manualStop=stoppedTurns.get(row.turnId);}if(row.id===editable?.id)return {...row,editableAfterStop:true};return row.role==="assistant" && row.turnId && changes.has(row.turnId) ? {...row,modelChange:changes.get(row.turnId)} : row;}),...extra], presentation, agent, canAutoStartNext, pendingInputs, readOnlyReason: state.readOnlyReason, contextUsage, turnUsage, execution });
   } catch (err) {
     return toWorkSessionErrorResponse(err);
   }
@@ -132,34 +179,9 @@ export async function DELETE(
     const { id } = await params;
     const runtime = await getSharedWebRuntime();
     await getSessionMeta(runtime, id);
-    const state = await runtime.turns.getState({ sessionId: id });
-    const checkpoint = state.checkpoint;
-    const turn = toWebTurnDto(state.turn);
-    const turnId = checkpoint?.turnId ?? turn?.turnId;
-    const status = checkpoint?.status ?? turn?.status;
-    if (turnId && (status === "running" || status === "awaiting_approval" || status === "waiting_approval")) {
-      if (hasActiveTurn(id, turnId)) {
-        cancelActiveTurn(id, turnId);
-        await runtime.turns.cancel({ sessionId: id, turnId });
-        const deadline = Date.now() + 2_000;
-        let settled = false;
-        while (Date.now() < deadline) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 100));
-          const latest = await runtime.turns.getState({ sessionId: id, turnId });
-          const latestStatus = latest.checkpoint?.status ?? latest.turn?.status;
-          if (latestStatus && latestStatus !== "running" && latestStatus !== "awaiting_approval" && latestStatus !== "waiting_approval") {
-            settled = true;
-            break;
-          }
-        }
-        if (!settled) return NextResponse.json({ error: "活动 Agent 尚未确认停止，未删除会话审计记录" }, { status: 409 });
-      } else {
-        await runtime.turns.cancel({ sessionId: id, turnId });
-      }
-    }
-    const inputs = await runtime.inbox.list({ sessionId: id });
-    for (const input of inputs) {
-      if (input.status === "pending") await runtime.inbox.cancel(input.inputId);
+    const execution = await runtime.turns.getExecutionState({sessionId:id});
+    if (execution && (execution.execution !== "inactive" || execution.waiting || !execution.result || execution.executionHost && execution.executionHost !== "web-work-v1")) {
+      return NextResponse.json({error:"会话仍有活动或待确认的执行，无法删除"}, {status:409});
     }
     const deleted = await deleteSession(runtime, id);
     if (!deleted) return NextResponse.json({ error: "会话不存在" }, { status: 404 });

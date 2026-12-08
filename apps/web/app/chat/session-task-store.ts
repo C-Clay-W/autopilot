@@ -57,6 +57,7 @@ export interface SessionTaskManager {
   beginSession(sessionKey: string, activeTurnId?: string): void;
   updateRuntimeState(sessionKey: string, runtimeStatus: SessionStatus, activeTurnId?: string): void;
   markLimitReached(sessionKey: string): void;
+  observeListedTerminal(sessionKey:string,turnId:string,event:SessionTaskTerminalEvent,completedAt:number):void;
   applyTerminalEvent(sessionKey: string, event: SessionTaskTerminalEvent): void;
   /** 协作终态事件只清理目标 Turn 遗留的执行态；身份不匹配时保持现状。 */
   applyThreadTurnTerminal(workspaceId: string, sessionId: string, turnId: string): void;
@@ -167,6 +168,9 @@ export function createSessionTaskManager(): SessionTaskManager {
   const stores = new Map<string, SessionTaskStore>();
   const listListeners = new Set<SessionTaskListener>();
   const visitedSessionIds = new Set<string>();
+  const openedAt=Date.now();
+  const lastViewed=new Map<string,number>();
+  const lastListedTurn=new Map<string,string>();
   let selectedSessionId: string | null = null;
   let listSnapshot: readonly SessionTaskListItem[] = [];
 
@@ -282,12 +286,21 @@ export function createSessionTaskManager(): SessionTaskManager {
 
   /** 选择会话并清除其只读一次的后台终态提醒。 */
   function selectSession(sessionId: string | null): void {
+    if(selectedSessionId)lastViewed.set(selectedSessionId,Date.now());
     selectedSessionId = sessionId;
     if (!sessionId) return;
     visitedSessionIds.add(sessionId);
     replaceSessionSnapshot(sessionId, function clearTerminalNotice(snapshot) {
       return { ...snapshot, terminalNotice: null };
     });
+  }
+
+  /** 只接受本页生命周期内发生的真实回合终态。迟到清单不能重新点亮已经读过的会话。 */
+  function observeListedTerminal(key:string,turnId:string,event:SessionTaskTerminalEvent,completedAt:number){
+    if(!getStore(key) || lastListedTurn.get(key)===turnId)return;
+    lastListedTurn.set(key,turnId);
+    if(completedAt<=Math.max(openedAt,lastViewed.get(key)??0) || selectedSessionId===key)return;
+    applyTerminalEvent(key,event);
   }
 
   /** 开始或重跑目标 Session 时清除旧提醒并进入 starting 阶段。 */
@@ -376,6 +389,7 @@ export function createSessionTaskManager(): SessionTaskManager {
     beginSession,
     updateRuntimeState,
     markLimitReached,
+    observeListedTerminal,
     applyTerminalEvent,
     applyThreadTurnTerminal,
     removeSession,

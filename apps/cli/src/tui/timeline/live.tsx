@@ -11,6 +11,7 @@ import { TuiMarkdown } from "../markdown/markdown.js";
 import { TuiPromptLine } from "../transcript.js";
 import type { CliTuiTimelineEvent, CliTuiTurnMetrics } from "../types.js";
 import { renderTuiToolTreeEvent } from "./tool-tree.js";
+import { formatTuiModelRecovery, getTuiConnectionRetries, isTuiConnectionRetry } from "./turn-items.js";
 
 interface CliTuiTimelineAnswerBlock {
   kind: "answer";
@@ -118,7 +119,7 @@ function TuiLiveEventBlock(props: { event: Exclude<CliTuiTimelineEvent, { type: 
   if (event.type === "approval_required") return null;
   if (event.type === "input_queued") return <Text dimColor={props.useColor}>Additional instruction queued; waiting for the current step</Text>;
   if (event.type === "todo_updated") return null;
-  if (event.type === "model_recovery") return <Text dimColor={props.useColor}>Recovering · {event.reason}</Text>;
+  if (event.type === "model_recovery") return <Text dimColor={props.useColor}>{formatTuiModelRecovery(event)}</Text>;
   if (event.type === "context_overflow") return <Text>Context limit reached; organizing before continuing</Text>;
   if (event.type === "context_compact_started") return <Text dimColor={props.useColor}>Organizing context</Text>;
   if (event.type === "context_compacted") return <Text>Context organized</Text>;
@@ -163,7 +164,15 @@ function renderTuiLiveTimelineBlock(block: CliTuiTimelineBlock, useColor: boolea
  */
 export const TuiLiveTimeline = memo(function TuiLiveTimeline(props: { turnId: string; events: CliTuiTimelineEvent[]; status: CliTurnStatus; useColor: boolean; maximumWidth: number; metrics?: CliTuiTurnMetrics }): ReactNode {
   const blocks = useCliTuiTimelineBlocks(props.events);
+  const retries = getTuiConnectionRetries(props.events);
+  /** 回填本轮首次重连的行，其余重连事件共用该位置。 */
   function renderBlock(block: CliTuiTimelineBlock): ReactNode {
+    if (block.kind === "event" && !block.hidden) {
+      const event = block.event;
+      const retry = "stepId" in event && event.stepId ? retries.get(event.stepId) : undefined;
+      if (event.type === "reasoning_summary" && event.summary === "正在思考" && retry) return <Text key={block.key} dimColor={props.useColor}>{retry}</Text>;
+      if (event.type === "model_recovery" && retry !== undefined && isTuiConnectionRetry(event)) return null;
+    }
     return (
       <Box key={block.key} flexDirection="column">
         {renderTuiLiveTimelineBlock(block, props.useColor, isTerminalStatus(props.status), props.maximumWidth)}

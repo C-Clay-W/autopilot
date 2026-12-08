@@ -130,7 +130,9 @@ export interface RunConfig {
   /** Runtime 负责的上下文压缩策略；continue 时沿用 Turn 冻结值。 */
   compactPolicy?: CompactPolicy;
   /** 外部 settings 归一化后的通用 Provider 参数；仅在新 Turn 冻结为私有 execution snapshot。 */
-  providerSettings?: ProviderRuntimeRouteSettings & { primary?: ProviderRuntimeSettings; vision?: ProviderRuntimeSettings; visionModelRef?: ModelRef };
+  /** 当前宿主可供用户选择的模型。分支发送前只读取受信启动配置中的目录。 */
+  availableWorkModels?: readonly ModelRef[];
+  providerSettings?: ProviderRuntimeRouteSettings & { primary?: ProviderRuntimeSettings; firstParty?: ProviderRuntimeSettings; vision?: ProviderRuntimeSettings; visionModelRef?: ModelRef | "primary" };
   /** 宿主原子替换 settings 快照的读取点；仅在 start 时读取一次，continue 不读取。 */
   getRuntimeDefaults?: () => Partial<RunConfig>;
   /**

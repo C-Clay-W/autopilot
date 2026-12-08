@@ -282,7 +282,10 @@ function reduceRuntimeEvent(state: AgentPresentationState, envelope: AgentEventE
     const base = completeActiveThinking(state);
     const tool = applyToolDisplay({ ...getToolItem(base, envelope, event.stepId, event.callId, event.toolName), state: "awaiting_approval" }, event.result.display);
     const display = event.result.approval.display;
-    const approval: ApprovalItem = { id: `approval:${event.result.approval.approvalId}`, kind: "approval", turnId: envelope.turnId, approvalId: event.result.approval.approvalId, callId: event.callId, toolName: event.toolName, state: "required", constraint: event.result.approval.constraint, display };
+    const stamp = event.result.approval.expiresAt;
+    const deadline = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+    const expiry = Number.isFinite(deadline) && new Date(deadline).toISOString() === stamp ? { expiresAt: deadline } : {};
+    const approval: ApprovalItem = { id: `approval:${event.result.approval.approvalId}`, kind: "approval", ...expiry, turnId: envelope.turnId, approvalId: event.result.approval.approvalId, callId: event.callId, toolName: event.toolName, state: "required", constraint: event.result.approval.constraint, display };
     // 同一次 Fetch 跨域后产生新审批，旧域名审批已被消费，重放时也只保留当前目标可操作。
     return { ...base, items: upsertItem(upsertItem(resolveApprovals(base.items, event.callId, envelope.turnId), tool), approval), activeOperation: { kind: "approval", id: approval.id } };
   }

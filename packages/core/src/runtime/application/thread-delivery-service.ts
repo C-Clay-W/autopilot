@@ -103,6 +103,19 @@ export function createThreadDeliveryService(ports: RuntimePorts, store: ThreadSt
     return store.readControl(groupId);
   }
 
+  /** Web Runner 在真实 Turn 边界发出目录校准信号，不变更任何执行状态。 */
+  async function recordTurnObservation(input: { groupId: string; threadId: string; turnId: string; kind: "turn_started" | "turn_settled" }): Promise<void> {
+    if (context.executionHost !== "web-work-v1") return;
+    const turn = await ports.turnStore.get(input.turnId);
+    if (turn?.sessionId !== input.threadId) return;
+    if ((input.kind === "turn_started") !== (turn.status === "running")) return;
+    const kind = turn.status === "waiting_approval" || turn.status === "waiting_user_input" ? "turn_attention" : input.kind;
+    await mutate(input.groupId, function observe(current) {
+      if (!compatible(current, input.threadId)) return undefined;
+      return { changes: {}, event: { kind, threadId: input.threadId, turnId: input.turnId } };
+    });
+  }
+
   /** 在组控制上执行一次带事件的 CAS；无变化或无权限时返回 undefined。 */
   async function mutate<T>(groupId: string, apply: (current: ThreadControl) => MutationPlan | undefined): Promise<T | undefined> {
     for (let n = 0; n < 32; n++) {
@@ -585,6 +598,7 @@ export function createThreadDeliveryService(ports: RuntimePorts, store: ThreadSt
     listGroups: groups,
     querySnapshot: () => invoke(querySnapshot),
     readGroup,
+    recordTurnObservation: (input: Parameters<typeof recordTurnObservation>[0]) => invoke(function observe() { return recordTurnObservation(input); }),
     claimDeliveries: (input: { activeThreads: readonly string[]; limit?: number; snapshot?: readonly ThreadControl[] }) => invoke(function claim() { return claimDeliveries(input); }),
     heartbeat: (input: { groupId: string; messageId: string }) => invoke(function beat() { return heartbeat(input); }),
     completeDelivery: (input: { groupId: string; messageId: string; turnId: string }) => invoke(function complete() { return completeDelivery(input); }),

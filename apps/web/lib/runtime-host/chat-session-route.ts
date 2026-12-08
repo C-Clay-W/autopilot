@@ -55,6 +55,7 @@ async function readBody(request: Request, fields: readonly string[]): Promise<Re
 async function requireChatSession(host: WebChatHost, sessionId: string): Promise<Session> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new WebRouteError("INVALID_CHAT_REQUEST");
   const session = await host.runtime.sessions.get(sessionId);
+  if (!session) throw new (loadCore().AgentRuntimeError)("SESSION_NOT_FOUND", "Chat 会话不存在");
   if (session.productMode !== "chat") throw new (loadCore().AgentRuntimeError)("SESSION_MODE_MISMATCH", "Chat 身份不匹配");
   return session;
 }
@@ -87,7 +88,7 @@ export async function runChatSessionRoute(request: Request, segments: string[] =
     const host = await loadHost();
     if (host.signal.aborted) throw new WebRouteError("CHAT_SERVICE_UNAVAILABLE");
     if (shape === "collection") {
-      if (request.method === "POST") return Response.json(chatDto(await host.runtime.sessions.create({ productMode: "chat", chatRetrievalMode: retrievalMode })), { status: 201 });
+      if (request.method === "POST") return Response.json(chatDto(await host.runtime.sessions.create({ productMode: "chat", chatRetrievalMode: retrievalMode, defaultRunConfig:await host.readSessionDefaults() })), { status: 201 });
       const sessions = (await host.runtime.sessions.list()).filter(function onlyChat(session) { return session.productMode === "chat"; });
       return Response.json({ sessions: sessions.map(chatDto).sort(function recent(left, right) { return right.updatedAt - left.updatedAt; }) });
     }

@@ -1,13 +1,17 @@
 /** 对话发送：共享草稿与展示，Chat 对话和 Work 任务使用各自的提交协议。 */
 "use client";
 
+import {WORK_SLASH_COMMANDS,parseSlashAction} from "../../../../cli/src/slash";
+import {requestedWorkFile} from "../../../../desktop/plugins/work-session/work-file-links";
+import {quotePrompt,type ReplyQuote} from "@/lib/work-prompt";
+import { useWorkDelivery } from "../work-delivery";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { canContinueUi, type UiContinuation, type UiContinueRequest, type UiContinueTarget } from "../components/interactive-ui/continue-chat";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { uploadChatKnowledge } from "@/lib/knowledge-ingest-client";
 import { getKnowledgeIngestProcessStep } from "../components/KnowledgeIngestProgress";
 import { readConversationTarget, sessionApiUrl } from "../conversation-target";
-import type { ChatRetrievalMode, ToolPermissionMode } from "@autopilot-agent/core";
+import type { ChatRetrievalMode } from "@autopilot-agent/core";
 import { useSessionTaskContext } from "../session-task-context";
 import { createWorkspaceSessionKey } from "../session-task-store";
 import { isContinueCommand, isTransportFailure, resetComposerHeight } from "../chat-page-helpers";
@@ -16,6 +20,7 @@ import type {
   Message,
   SelectedFile,
   SessionImageAttachment,
+  SelectedSkill,
   PendingAgentInput,
   ChatAttachmentView,
   ComposerInputActions,
@@ -49,10 +54,12 @@ interface UseConversationSubmissionOptions {
   historyInputIdsRef: RefObject<Set<string>>;
   activeTurnRef: RefObject<{ sessionId: string; turnId: string } | null>;
   databaseEnabled: boolean;
-  /** Work 会话的工具权限模式；随 POST 持久化为会话缺省。 */
-  permissionMode: ToolPermissionMode;
-  selectedSkills: { skillRef: string; arguments?: string; pinned?: boolean }[];
-  setSelectedSkills: Dispatch<SetStateAction<{ skillRef: string; arguments?: string; pinned?: boolean }[]>>;
+  fileMentions?:{path:string;start:number}[];
+  setFileMentions?:React.Dispatch<React.SetStateAction<{path:string;start:number}[]>>;
+  runWorkCommand?(action: import("../../../../cli/src/types").CliAction | {type:"sessions"|"history"}): void;
+  openWorkFile?(location:{path:string;resolve:boolean}):void;
+  selectedSkills: SelectedSkill[];
+  setSelectedSkills: Dispatch<SetStateAction<SelectedSkill[]>>;
   setPinnedSkills: Dispatch<SetStateAction<SessionPinnedSkill[]>>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   inputRef: RefObject<string>;
@@ -77,7 +84,7 @@ interface UseConversationSubmissionOptions {
   setActivity: Dispatch<SetStateAction<WebActivityState | undefined>>;
   setTransportState: (transport: TransportState) => void;
   clearActiveTurn: () => void;
-  loadHistory: (sid: string, prefetchedData?: SessionHistoryPayload) => Promise<boolean>;
+  loadHistory: (sid: string, prefetchedData?: SessionHistoryPayload,observation?:boolean) => Promise<boolean>;
   consumeAgentStream: (response: Response, messageId: string, sid: string) => Promise<SessionTaskStreamOutcome>;
   getSessionController: (sid: string) => SessionTaskController;
   requestAbortRef: RefObject<AbortController | null>;
@@ -117,7 +124,6 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
     activeTurnId,
     messages,
     databaseEnabled,
-    permissionMode,
     selectedSkills,
     setSelectedSkills,
     setPinnedSkills,
@@ -166,7 +172,10 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([]);
   const [knowledgeProgress, setKnowledgeProgress] = useState<ProcessStep[]>([]);
   const [submissionActivity, setSubmissionActivity] = useState<"answer" | "upload">("answer");
-  const [inputDelivery, setInputDelivery] = useState<"steer" | "queue">("steer");
+  const [quotes,setQuotes] = useState<ReplyQuote[]>([]);
+  const defaultDelivery = useWorkDelivery();
+  const [deliveryOverride, setInputDelivery] = useState<"steer" | "queue">();
+  const inputDelivery = deliveryOverride ?? defaultDelivery;
 
   /** 更新 Composer 的本地输入；失败恢复和发送清空都不触发页面装配层重渲染。 */
   function setComposerInput(value: string): void {
@@ -190,7 +199,7 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const files = e.dataTransfer.files;
+    const files = Array.from(e.dataTransfer.files).filter(function supported(file){return isChat || isImage(file.name);});
     if (!canWrite) return;
     if (!isChat && Array.from(files).some((file) => !isImage(file.name))) { notice.error("Work 仅上传任务图片；其他任务文件请放在工作区内供 Agent 读取"); return; }
     if (files.length > 0) {
@@ -233,14 +242,41 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
       onOpenWorkspacePicker();
       return;
     }
-    // 发送前置校验：只读/生成中、等待用户回答、空内容、取消收口中、竞态，任一命中都直接拦住
-    // cr by clayw on 20260909
+    const original=overrideContent ?? inputRef.current;
+    let draftText=original, queuePrefix=0;
+    const text=original.trimStart();
+    const prefix=original.length-text.length;
+    const name=text.match(/^\/[\w-]+(?=\s|$)/)?.[0];
+    const commandInput=!isChat && !uiTarget && overrideContent===undefined && !selectedSkills.some(function explicit(s){return s.mention?.start===prefix;});
+    if(commandInput && (name==="/attachments" || name==="/fork")){
+      notice.warning(name==="/fork"?"请从已完成回复旁的分叉按钮创建分叉。":"请从输入框的附件入口选择图片。");return;
+    }
+    if (commandInput && name &&
+        WORK_SLASH_COMMANDS.some(function known(c){return c.name===name;})) {
+      const parsed=name==="/sessions" || name==="/history"
+        ? original.trim()===name?{kind:"action" as const,action:{type:name==="/sessions"?"sessions" as const:"history" as const}}:{kind:"error" as const,message:name+" 不接受额外参数"}
+        : parseSlashAction(original);
+      if(parsed.kind!=="action"){notice.warning(parsed.message);return;}
+      if(parsed.action.type!=="submit_prompt"){
+        setComposerInput("");
+        options.setFileMentions?.([]);
+        setSelectedSkills(function clearPositions(rows){return rows.filter(function keep(s){return !s.mention || s.pinned;}).map(function reset(s){return {...s,mention:undefined};});});
+        options.runWorkCommand?.(parsed.action);
+        return;
+      }
+      if(!activeTurnId || !sessionId || !(loading || awaitingApprovalRef.current) || awaitingUserInputRef.current){notice.warning("排队需要当前会话有可接收输入的活动回合。");return;}
+      queuePrefix=prefix+text.match(/^\/queue\s+/u)![0].length;
+      draftText=original.slice(queuePrefix);
+    }
     if (!canWrite || (isChat && (loading || transportDisconnectedRef.current))) return;
     if (awaitingUserInputRef.current) return;
-    const content = (overrideContent ?? inputRef.current).trim();
+    const draftFiles=overrideContent===undefined && !isChat?(options.fileMentions??[]):[];
+    const fileMentions=queuePrefix?draftFiles.map(function shift(m){return {...m,start:m.start-queuePrefix};}):draftFiles;
+    const content = isChat ? draftText.trim() : quotePrompt(draftText, overrideContent===undefined ? quotes : []);
     const initialDraftId = isChat ? "" : new URLSearchParams(window.location.search).get("draft") || "";
-    if (!content && selectedFiles.length === 0) return;
+    if (!content.trim() && selectedFiles.length === 0) return;
     if (!isChat && selectedFiles.length > 10) { notice.error("一次最多发送 10 张图片"); return; }
+    if (!isChat && selectedFiles.reduce(function sum(total,f){return total+f.size;},0)>20*1024*1024){notice.error("图片合计不能超过 20 MiB");return;}
     if (cancelInFlightRef.current) {
       // 停止在途时不得抢跑，也不能静默丢弃用户动作（H2）。
       notice.warning("任务正在停止，请等待服务端确认后再发送");
@@ -260,16 +296,28 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
         && (target.sessionId === sid || (!sessionId && !target.sessionId && (params.get("draft") || "") === initialDraftId));
     }
 
+    /** 合并后续草稿，按插入的前缀长度平移新位置。 */
+    function restoreTextAndSkills(){
+      const following=inputRef.current;
+      if(original)setComposerInput(original+(following?"\n"+following:""));
+      if(quotes.length)setQuotes(function restore(current){return [...quotes,...current];});
+      options.setFileMentions?.(function restore(rows){return [...draftFiles,...rows.map(function move(m){return {...m,start:m.start+(original && following?original.length+1:0)};})];});
+      const shift=original && following?original.length+1:0;
+      setSelectedSkills(function restore(current){
+        const retained=current.filter(function keep(s){return s.mention || !selectedSkills.some(function same(old){return old.skillRef===s.skillRef;});});
+        return [...selectedSkills.filter(function unique(s){return !retained.some(function same(row){return row.skillRef===s.skillRef;});}),...retained.map(function move(s){return s.mention?{...s,mention:{...s.mention,start:s.mention.start+shift}}:s;})];
+      });
+    }
     /** 迟到请求只能恢复到所属工作区和会话，并保留用户随后输入的新草稿。 */
     function restoreWorkDraft(): void {
       if (isChat || !isCurrentDraft()) return;
-      if (content) setComposerInput(inputRef.current ? `${content}\n${inputRef.current}` : content);
+      restoreTextAndSkills();
       setSelectedFiles(function restore(previous) { return [...files, ...previous]; });
     }
     /** 在原草稿槽中恢复创建失败的输入，同时保留用户后来编辑的内容。 */
     function restoreUncreatedWorkDraft(): void {
       if (isChat || options.currentWorkspaceIdRef.current !== workspaceId || options.currentSessionIdRef.current !== sessionId) return;
-      if (content) setComposerInput(inputRef.current ? `${content}\n${inputRef.current}` : content);
+      restoreTextAndSkills();
       setSelectedFiles(function restore(previous) { return [...files, ...previous]; });
     }
     // 查找那条可续跑的消息
@@ -282,15 +330,18 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
     }
 
     // 唯一允许在 loading 中继续发送的情形：Work 模式 + 有活动 turn + 会话已建立 + 非内部改写内容 → 这就是 steer/queue 追加提问
-    const isSubmittingToActiveTurn = Boolean(!isChat && loading && activeTurnId && sessionId && !overrideContent);
+    const isSubmittingToActiveTurn = Boolean(!isChat && (loading || awaitingApprovalRef.current) && activeTurnId && sessionId && !overrideContent);
     if (loading && !isSubmittingToActiveTurn) return;
 
+    const requested=!isChat && requestedWorkFile(draftText,fileMentions);
+    if(requested)options.openWorkFile?.({path:requested,resolve:true});
     const files = uiTarget ? [] : selectedFiles;
-    const selectedSkillsForRequest = uiTarget ? [] : selectedSkills;
+    const selectedSkillsForRequest = uiTarget ? [] : selectedSkills.map(function positioned(s){return queuePrefix && s.mention?{...s,mention:{...s.mention,start:s.mention.start-queuePrefix}}:s;}).sort(function position(a,b){return (a.mention?.start??Infinity)-(b.mention?.start??Infinity);});
     const mkId = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     /** 本函数认领的执行代次；只有发起新 Turn 的发送才拥有执行段（steer/queue 追加不认领）。 */
     let ownedExecutionEpoch: number | null = null;
     const submittedAt = Date.now();
+    const delivery=queuePrefix?"queue":inputDelivery;
     const inputPosition = isSubmittingToActiveTurn ? capturePresentationInputPosition(options.presentation, activeTurnId, inputOrderRef.current++) : undefined;
     const hasUploadFiles = files.length > 0;
 
@@ -299,6 +350,9 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
       setSubmissionActivity(hasUploadFiles ? "upload" : "answer");
     }
     if (!uiTarget) {
+      if(!isChat)setSelectedSkills(function remaining(rows){return rows.filter(function pinned(s){return s.pinned;}).map(function clear(s){return {...s,mention:undefined};});});
+      options.setFileMentions?.([]);
+      setQuotes([]);
       setComposerInput("");
       resetComposerHeight(textareaRef.current);
       setSelectedFiles([]);
@@ -371,6 +425,7 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
     for (const [index, file] of attachmentFiles.entries()) {
       try {
         if (isChat) await uploadChatAttachment(sid, file.file);
+        else if(file.existing)attachments.push(file.existing);
         else attachments.push(await uploadWorkImage(sid, file.file));
       }
       catch (error) {
@@ -388,7 +443,7 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
     const agentContent = content || (!isChat && attachments.length ? "请分析这些图片。" : "");
     const optimisticUserId = mkId("u");
     if (!isSubmittingToActiveTurn && (content || (!isChat && attachments.length))) {
-      setMessages((prev) => [...prev, { id: optimisticUserId, role: "user", content: agentContent, attachments: isChat ? undefined : attachments, optimistic: true, createdAt: submittedAt }]);
+      setMessages((prev) => [...prev, { id: optimisticUserId, role: "user", content: agentContent, fileMentions,selectedSkills:selectedSkillsForRequest, attachments: isChat ? undefined : attachments, optimistic: true, createdAt: submittedAt }]);
     }
 
     // Work 活动回合接收追加输入；新消息和新任务复用下方回答容器。
@@ -404,10 +459,11 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
           const response = await fetch(getWorkspaceSessionUrl(workspaceId, sid, "/messages")!, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: agentContent, clientMessageId, delivery: inputDelivery, attachmentIds: attachments.map((attachment) => attachment.id), databaseSearchEnabled: databaseEnabled, permissionMode, selectedSkills: selectedSkillsForRequest }),
+            body: JSON.stringify({ content: agentContent,fileMentions, clientMessageId, expectedTurnId:position.turnId, delivery, attachmentIds: attachments.map((attachment) => attachment.id), databaseSearchEnabled: databaseEnabled, selectedSkills: selectedSkillsForRequest }),
           });
           console.log(response);
-          const payload = (await response.json().catch(function invalidResponse() { return null; })) as (Partial<PendingAgentInput> & { error?: string; code?: string; turnId?: string }) | null;
+          const payload = (await response.json().catch(function invalidResponse() { return null; })) as (Partial<PendingAgentInput> & { notices?:string[]; error?: string; code?: string; turnId?: string; promptStop?:boolean }) | null;
+          if(payload?.notices?.length)notice.warning(payload.notices.join("；"));
           if (!isCurrentInputTarget()) return;
           if (!response.ok) submissionUncertain = false;
           if (!response.ok && payload?.code === "active_turn_finished") {
@@ -421,6 +477,11 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
           }
           if (!response.ok) throw new Error(payload?.error || "输入未能加入任务队列");
           const responseTurnId = typeof payload?.turnId === "string" ? payload.turnId : position.turnId;
+          if(payload?.promptStop && payload.turnId===position.turnId){
+            submissionUncertain=false;
+            await loadHistory(sid);
+            return;
+          }
           if (!hasInputConfirmation(payload)) throw new Error("输入确认缺失");
           submissionUncertain = false;
           const cancelled = Boolean(position.turnId && options.cancelledTurnIdsRef.current.has(position.turnId)) || (options.activeTurnRef.current?.turnId === position.turnId && cancelRequestedRef.current);
@@ -430,18 +491,21 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
             const prior = current.items.find(function input(item) { return item.kind === "input_notice" && item.inputId === payload.inputId; });
             if (payload.delivery === "queue" && !(prior?.kind === "input_notice" && (prior.state === "consumed" || prior.state === "joined"))) return current;
             if (!responseTurnId && !(prior && "turnId" in prior)) return current;
-            return reducePresentationInput(current, { kind: "host_event", event: { kind: "input", input: { inputId: payload.inputId!, turnId: responseTurnId ?? (prior as { turnId: string }).turnId, delivery: payload.delivery, content: agentContent, position: payload.delivery === "queue" ? { items: [], order: -1 } : position, state: "queued", cancelled: cancelled && !(prior?.kind === "input_notice" && prior.state !== "queued") } } });
+            const next=reducePresentationInput(current, { kind: "host_event", event: { kind: "input", input: { inputId: payload.inputId!, turnId: responseTurnId ?? (prior as { turnId: string }).turnId, delivery: payload.delivery, content: agentContent, position: payload.delivery === "queue" ? { items: [], order: -1 } : prior?.kind==="input_notice" && prior.state!=="queued" && prior.position ? prior.position : position, state: "queued", cancelled: cancelled && !(prior?.kind === "input_notice" && prior.state !== "queued") } } });
+            return {...next,items:next.items.map(function skills(item){return item.kind==="input_notice" && item.inputId===payload.inputId?{...item,attachments,fileMentions,selectedSkills:selectedSkillsForRequest}:item;})};
           });
           const pendingInput: PendingAgentInput = {
             inputId: payload.inputId,
             clientMessageId,
             delivery: payload.delivery,
             status: payload.status as "pending" | "claimed",
-            content: agentContent,
+            content: agentContent,fileMentions,
             attachmentCount: attachments.length,
             skillCount: selectedSkillsForRequest.length,
             createdAt: Date.now(),
           };
+          setInputDelivery(undefined);
+          if(options.activeTurnRef.current?.turnId && options.activeTurnRef.current.turnId!==position.turnId){void loadHistory(sid,undefined,true);return;}
           const alreadyJoined = joinedInputIdsRef.current.has(pendingInput.inputId);
           if (!alreadyJoined && !cancelled) {
             const nextPendingInputs = pendingInputsRef.current.some((item) => item.inputId === pendingInput.inputId)
@@ -451,7 +515,6 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
             setPendingInputs(nextPendingInputs);
             setInputDeliveryNotice({ delivery: payload.delivery, content: agentContent, status: "accepted" });
           }
-          setSelectedSkills((current) => current.filter((skill) => skill.pinned));
         } catch (error) {
           if (!isCurrentInputTarget()) return;
           restoreWorkDraft();
@@ -497,10 +560,9 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
           body: JSON.stringify({
             content: agentContent,
             clientMessageId,
-            delivery: "auto",
+            delivery: "auto",fileMentions,
             attachmentIds: attachments.map((attachment) => attachment.id),
             databaseSearchEnabled: databaseEnabled,
-            permissionMode,
             selectedSkills: selectedSkillsForRequest,
           }),
         });
@@ -510,13 +572,13 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
 
         if (res.status === 202) {
           // 202 语义由字段区分：带 turnId 是宿主已接受的执行，带 delivery 是排队/引导输入。
-          const payload = (await res.json().catch(function invalidResponse() { return null; })) as (Partial<PendingAgentInput> & { turnId?: string }) | null;
+          const payload = (await res.json().catch(function invalidResponse() { return null; })) as (Partial<PendingAgentInput> & { notices?:string[]; turnId?: string }) | null;
+          if(payload?.notices?.length)notice.warning(payload.notices.join("；"));
           if (!ownsExecution()) return;
           // Work 统一 Runner：202 只携带 turnId 表示执行已被宿主接受，页面改用只读观察流。
           if (payload && typeof payload.turnId === "string" && payload.delivery === undefined) {
             manager.beginSession(createWorkspaceSessionKey(workspaceId, sid));
             if (!uiTarget) {
-              setSelectedSkills((current) => current.filter((skill) => skill.pinned));
               setPinnedSkills((current) => current.filter((skill) => selectedSkillsForRequest.some((selected) => selected.skillRef === skill.skillRef && selected.pinned)));
             }
             const streamUrl = getWorkspaceSessionUrl(workspaceId, sid, `/stream?turnId=${encodeURIComponent(payload.turnId)}`);
@@ -549,7 +611,7 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
             clientMessageId,
             delivery: payload.delivery,
             status: payload.status as "pending" | "claimed",
-            content: agentContent,
+            content: agentContent,fileMentions,
             attachmentCount: attachments.length,
             skillCount: selectedSkillsForRequest.length,
             createdAt: Date.now(),
@@ -591,7 +653,6 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
         }
         manager.beginSession(createWorkspaceSessionKey(workspaceId, sid));
         if (!uiTarget) {
-          setSelectedSkills((current) => current.filter((skill) => skill.pinned));
           setPinnedSkills((current) => current.filter((skill) => selectedSkillsForRequest.some((selected) => selected.skillRef === skill.skillRef && selected.pinned)));
         }
         // SSE 已收到终点后先释放当前页面交互；终态明确或已原子校准时本地投影完整，不再额外请求完整 History。
@@ -735,7 +796,7 @@ export function useConversationSubmission(options: UseConversationSubmissionOpti
     selectedFiles, setSelectedFiles,
     knowledgeProgress,
     submissionActivity,
-    inputDelivery, setInputDelivery,
+    inputDelivery, setInputDelivery, quotes, setQuotes,
     handleSend,
     uiContinuation,
     handleFileSelect,

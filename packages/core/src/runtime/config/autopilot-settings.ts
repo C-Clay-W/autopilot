@@ -663,7 +663,7 @@ function mergeCcSource(current: ResolvedAutopilotSettings, source: AutopilotSett
     else {
       const requestedVision = resolveConfiguredModelRef(source.value.visionModel, aliases, providerRoutes, source.scope, "visionModel", diagnostics);
       const route = requestedVision && providerRoutes[requestedVision.provider];
-      if (!requestedVision || route?.apiProtocol !== "openai-chat-completions" || !route.models.some(function matches(model) { return model.id === requestedVision.modelId; })) {
+      if (!requestedVision || !route) {
         diagnostics.push({ scope: source.scope, code: "SETTINGS_MODEL_NOT_ALLOWED", field: "visionModel" });
         visionModelRef = false;
       } else visionModelRef = requestedVision;

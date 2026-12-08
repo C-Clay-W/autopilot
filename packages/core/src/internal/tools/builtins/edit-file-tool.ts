@@ -133,7 +133,7 @@ async function loadEditableFile(inputPath: string, context: ToolExecutionContext
     if (readRestriction === "deny") throw createToolError(TOOL_ERROR_CODES.COMMAND_FORBIDDEN, "该外部文件的读取已被显式规则拒绝，不能读取正文准备编辑");
   }
   const readState = context.fileReadStates?.get(getReadStateKey(target));
-  if (!readState) throw createToolError(TOOL_ERROR_CODES.FILE_NOT_READ, "编辑前必须先用 read_file 读取目标文件");
+  if (!readState) throw createToolError(TOOL_ERROR_CODES.FILE_NOT_READ, `先用 read_file 读取 ${inputPath} 的待改范围，再用 edit_file 提交该范围内的精确文本`);
   const currentStats = await stat(target.absolutePath);
   if (currentStats.size > MAX_TEXT_SCAN_BYTES) throw createToolError(TOOL_ERROR_CODES.FILE_TOO_LARGE, "文件超过 8 MiB 安全编辑上限");
   const bytes = await readFile(target.absolutePath);
@@ -252,7 +252,7 @@ async function prepareEdit(input: z.infer<typeof editFileSchema>, context: ToolE
 export function createEditFileTool(): AgentToolDefinition<z.infer<typeof editFileSchema>, Record<string, unknown>> {
   return {
     name: "edit_file",
-    description: "编辑已有文件的首选工具，只发送差异。oldString 使用 2-4 个相邻行即可唯一定位；一次只做一个内聚 patch，大修改拆为多次调用。必须先 read_file 让服务端建立文件快照，编辑时服务端校验目标行位于已观察范围且文件未被外部修改。",
+    description: "编辑已有文件的首选工具，只发送差异。oldString 使用 2-4 个相邻行即可唯一定位；一次只做一个内聚 patch，大修改拆为多次调用。批量修改时先按引用行号合批 read_file，逐文件建立快照，仅编辑覆盖范围内的目标；遇到 FILE_NOT_READ，补读该文件待改行后仅重试该文件，编辑时服务端校验目标行位于已观察范围且文件未被外部修改。",
     inputSchema: editFileSchema,
     metadata: { effect: "workspace", destructive: true, concurrency: { max: 1 }, retry: { safe: false } },
     async createActionFacts(input, context) {

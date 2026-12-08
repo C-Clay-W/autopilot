@@ -15,13 +15,14 @@ describe("Sidebar", function sidebarSuite() {
 
   it("新建按钮只切换到空白 Chat，避免运行中创建请求阻塞导航", function opensBlankChatWithoutPost() {
     expect(sidebarSource).toContain("立即打开空白 Chat");
-    expect(sidebarSource).not.toContain("method: \"POST\"");
+    expect(sidebarSource).toContain("if (!isChat) { void createWork(currentWorkspaceId); return; }");
   });
 
-  it("只把可操作且确有历史会话的工作区渲染到侧栏", function hidesUnavailableAndEmptyWorkspaceRecords() {
+  it("空项目和失效登记可见，新建按钮只允许受信可用项目", function hidesUnavailableAndEmptyWorkspaceRecords() {
     expect(sidebarSource).toContain("visibleWorkspaceGroups");
-    expect(sidebarSource).toContain('workspace.available && workspace.trustStatus === "trusted"');
-    expect(sidebarSource).toContain(".filter(function hasSessions(group) { return group.items.length > 0; })");
+    expect(sidebarSource).toContain('disabled={!workspace.available || workspace.trustStatus!=="trusted"}');
+    expect(sidebarSource).not.toContain(".filter(function hasSessions");
+    expect(sidebarSource).toContain("createWork(workspace.workspaceId)");
     expect(sidebarSource).toContain("暂无历史会话");
     expect(sidebarSource).not.toContain("此工作区当前不可用");
   });

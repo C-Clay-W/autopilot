@@ -2,22 +2,32 @@
 
 import { resolveCliActivityView } from "../activity-animation.js";
 import { stripVTControlCharacters } from "node:util";
-import { memo, useContext, type ReactNode } from "react";
+import { memo, useState, useEffect, useContext, type ReactNode } from "react";
 import { Box, Text, Transform } from "ink";
 import { formatTuiContextStatus } from "../context-report.js";
 import type { CliStatusView } from "../types.js";
 import { CLI_TUI_COLORS, TUI_ACCENT_COLOR, TUI_MANAGED_FULL_ACCESS_SGR, TUI_MANAGED_MODEL_ACCENT_SGR } from "../design-tokens.js";
-import { getTuiPermissionModeLabel, getTuiStatusLabel } from "./format.js";
+import { formatTuiDuration, getTuiPermissionModeLabel, getTuiStatusLabel } from "./format.js";
 import { TuiManagedTerminalStyles } from "./render-mode.js";
-import type { CliTuiSnapshot } from "./types.js";
+import { getCliTuiExecutionMs, type CliTuiSnapshot } from "./types.js";
 
 /** 渲染当前状态栏；配置行只消费安全状态视图，不读取 Runtime 或 checkpoint。 */
 export const TuiStatusLine = memo(function TuiStatusLine(props: { snapshot: CliTuiSnapshot; statusView?: CliStatusView; sessionTitle?: string; interactionLabel?: string; useColor: boolean; screenReader: boolean; selectionCharacters?: number; escapeClosesPanel?: boolean }): ReactNode {
   const managedStyles = useContext(TuiManagedTerminalStyles);
+  const metrics = props.snapshot.liveMetrics;
+  const [, tick] = useState(0);
+  /** 运行段每秒刷新；等待时沿用已冻结的累计值。 */
+  function clock() {
+    if (metrics?.runningSince === undefined) return;
+    const timer = setInterval(function second() { tick(Date.now()); }, 1000);
+    return function stop() { clearInterval(timer); };
+  }
+  useEffect(clock, [metrics?.runningSince]);
   const suffix = `${props.screenReader ? " · screen reader" : ""}${props.selectionCharacters ? ` · ${props.selectionCharacters} chars selected` : ""}`;
   // 底部状态与活动行消费相同结构化事实，不能在真实等待时仍笼统显示Working。
   const waitingLabel = props.snapshot.status === "running" && props.snapshot.threadWait ? resolveCliActivityView({ activity: props.snapshot.activity, status: props.snapshot.status, now: Date.now(), threadWait: props.snapshot.threadWait })?.label : undefined;
   let statusLabel = props.interactionLabel ?? waitingLabel ?? getTuiStatusLabel(props.snapshot.status);
+  if (metrics && ["running", "waiting_approval", "waiting_user_input"].includes(props.snapshot.status)) statusLabel += " · " + formatTuiDuration(getCliTuiExecutionMs(metrics));
   if (props.snapshot.cancellationRequested) statusLabel = "Stopping · press Ctrl+C again to exit";
   const working = props.snapshot.status === "running" && !props.snapshot.cancellationRequested && !props.interactionLabel && !waitingLabel;
   const runningHint = props.escapeClosesPanel ? " · Esc关闭侧栏 · Ctrl+T选择会话" : working ? " · Esc interrupt" : "";

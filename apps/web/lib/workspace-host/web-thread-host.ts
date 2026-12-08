@@ -79,6 +79,9 @@ export function createWebThreadHost(options: CreateWebThreadHostOptions): WebThr
       onTurnSettled: function projectSettledTurn(input: { threadId: string; turnId: string }) {
         return turnHost.recordSettledTurn({ sessionId: input.threadId, turnId: input.turnId });
       },
+      onTurnReleased: function followQueuedInput(input: { threadId: string; turnId: string }) {
+        return turnHost.drainThreadQueue({ sessionId: input.threadId, turnId: input.turnId });
+      },
     } : {}),
   });
   // 普通 start、continue 与队列执行均在 TurnHost 的唯一入口进入 Runner 的 owner 索引。

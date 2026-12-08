@@ -1,5 +1,9 @@
 // 为 Forge Webpack external 收集已安装的生产依赖，保留共享发布产物和原生资产。
-import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { sessionPluginVersion } from "../src/shared/work/work-session-contract";
+import { latestWorkRelease, readWorkCatalog } from "../src/main/work/work-plugin-store";
+import { constants } from "node:fs";
+import { access, chmod, cp, readdir, rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { buildAgentRuntime, desktopRuntimeDependencies, findPackage } from "./agent-runtime";
 import { copyBrowserResources } from "./browser-resources";
@@ -91,6 +95,37 @@ export async function collectRuntimeDependencies(sourceRoot: string, targetRoot:
   for (const name of Object.keys(manifest.dependencies ?? {})) await copyPackage(name, sourceRoot, targetRoot);
 }
 
+/** 在 Forge 暂存目录中裁剪 Electron 语言资源，然后仅复制当前宿主对应的 Work 归档。 */
+export async function finalizeBundledResources(resources: string, platform: string): Promise<void> {
+  const mac = platform === "darwin";
+  const locales = mac ? [resources, resolve(resources, "../Frameworks/Electron Framework.framework/Resources")] : [resolve(resources, "../locales")];
+  const needed = new Set(["en-us", "zh-cn", "zh-tw"]);
+  const found = new Set<string>();
+  for (const directory of locales) {
+    const suffix = mac ? ".lproj" : ".pak";
+    for (const name of await readdir(directory)) {
+      if (!name.endsWith(suffix)) continue;
+      let language = name.slice(0, -suffix.length).toLowerCase().replaceAll("_", "-");
+      if (mac && language === "en") language = "en-us";
+      if (mac && language === "zh-hans") language = "zh-cn";
+      if (mac && language === "zh-hant") language = "zh-tw";
+      if (needed.has(language)) found.add(language);
+      else await rm(join(directory, name), { recursive: mac });
+    }
+  }
+  if (found.size !== needed.size) throw new Error("缺少 Desktop 需要的中英文语言包");
+  const source = resolve(__dirname, "../resources");
+  const catalog = readWorkCatalog(join(source, "work-compatibility.json"), false);
+  const version = JSON.parse(await readFile(resolve(__dirname, "../package.json"), "utf8")).version;
+  const release = latestWorkRelease(catalog, version);
+  const archive = await readFile(join(source, "bundled-work.tgz"));
+  if (release.version !== sessionPluginVersion || release.integrity !== "sha512-" + createHash("sha512").update(archive).digest("base64")) throw new Error("请重新准备当前 Desktop 的 Work 归档");
+  await writeFile(join(resources, "bundled-work.tgz"), archive);
+  for (const name of await readdir(resources)) {
+    if (/^bundled-work-[\w.-]+\.tgz$/.test(name)) await rm(join(resources, name));
+  }
+}
+
 /** 补齐 external 依赖后交由 Forge 官方 rebuild 与目录打包流程处理。 */
 export async function copyRuntimeDependencies(_config: unknown, buildPath: string, _electronVersion: string, platform: string, arch: string): Promise<void> {
   const profile = await buildAgentRuntime(platform, arch);
@@ -100,6 +135,13 @@ export async function copyRuntimeDependencies(_config: unknown, buildPath: strin
   const prebuilds = join(buildPath, "node_modules/node-pty/prebuilds", `${platform}-${arch}`);
   const nativeFiles = platform === "win32" ? ["conpty.node", "conpty_console_list.node"] : ["pty.node", "spawn-helper"];
   await Promise.all(nativeFiles.map(function checkNative(file) { return access(join(prebuilds, file)); }));
+  // macOS/Linux 由 node-pty 用 posix_spawn 启动 spawn-helper，npm 安装后常见 0644，缺执行位会让所有 PTY 创建失败。
+  if (platform !== "win32") {
+    const helper = join(prebuilds, "spawn-helper");
+    await chmod(helper, 0o755);
+    try { await access(helper, constants.X_OK); }
+    catch { throw new Error("Desktop 打包需要可执行的 node-pty spawn-helper，请检查依赖安装权限。"); }
+  }
   const runtimeName = platform === "win32" ? "node-windows-20.20.2" : `node-darwin-${arch}-20.20.2`;
   const runtime = resolve(__dirname, "../../../.local", runtimeName, "package");
   const manifest = JSON.parse(await readFile(join(runtime, "package.json"), "utf8"));
@@ -107,6 +149,7 @@ export async function copyRuntimeDependencies(_config: unknown, buildPath: strin
   // buildPath 是暂存 resources/app；Mac 沿用 node20/bin/node，Windows 使用 node20/node.exe。
   const destination = join(dirname(buildPath), "node20", ...(platform === "darwin" ? ["bin"] : []));
   await cp(join(runtime, "bin"), destination, { recursive: true });
+  await finalizeBundledResources(dirname(buildPath), platform);
   await copyBrowserResources(resolve(__dirname, "../resources"), dirname(buildPath), platform, arch);
 }
 

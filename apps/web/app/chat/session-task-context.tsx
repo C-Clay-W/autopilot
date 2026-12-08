@@ -29,6 +29,9 @@ const SIDEBAR_THREAD_EVENT_KINDS: ReadonlySet<string> = new Set([
   "group_enabled",
   "group_disabled",
   "message_delivered",
+  "turn_started",
+  "turn_attention",
+  "turn_settled",
   "turn_terminal",
 ]);
 
@@ -36,6 +39,9 @@ const SIDEBAR_THREAD_EVENT_KINDS: ReadonlySet<string> = new Set([
 const THREAD_EVENT_REFRESH_DEBOUNCE_MS = 300;
 
 interface SessionTaskContextValue {
+  workspacePickerOpen:boolean;
+  workspacePickerIntent: React.RefObject<{create:boolean;origin:string;claimed:boolean}|null>;
+  setWorkspacePickerOpen(open:boolean,create?:boolean):void;
   manager: SessionTaskManager;
   loading: boolean;
   workspaces: readonly WorkspaceSummary[];
@@ -75,12 +81,21 @@ function sameWorkspaceList(current: readonly WorkspaceSummary[], next: readonly 
 /** 创建跨 query 导航常驻的 Session manager Provider。 */
 export function SessionTaskProvider({ children }: { children: ReactNode }) {
   const [manager] = useState<SessionTaskManager>(createSessionTaskManager);
+  const [workspacePickerOpen,setPickerVisible]=useState(false);
+  const workspacePickerIntent=useRef<{create:boolean;origin:string;claimed:boolean}|null>(null);
+  /** 每次打开生成独立意图；取消或关闭立即作废所有旧回执。 */
+  const setWorkspacePickerOpen=useCallback(function updatePicker(open:boolean,create=false){
+    workspacePickerIntent.current=open?{create,origin:window.location.href,claimed:false}:null;
+    setPickerVisible(open);
+  },[]);
   const [loading, setLoading] = useState(true);
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceSummary[]>([]);
   const [directoryPickerAvailable, setDirectoryPickerAvailable] = useState(false);
   /** 工作区快照的同步引用；refreshSessions 调用时读取最新列表，避免闭包持有过期 registry。 */
   const workspacesRef = useRef<readonly WorkspaceSummary[]>([]);
   /** 工作区内容代次；内容真实变化时递增，作为同 scope 刷新请求的合并版本键。 */
+  const listingStarted=useRef(Date.now());
+  const terminalVersions=useRef(new Map<string,number>());
   const workspacesSerialRef = useRef(0);
   /** 在途 refreshSessions Promise，按 `${scope}#${serial}` 键控；同代次同 scope 复用，全量覆盖同代次所有 scope。 */
   const sessionsRefreshInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -108,10 +123,12 @@ export function SessionTaskProvider({ children }: { children: ReactNode }) {
 
   /** 从安全工作区 API 读取可选择的本机工作区，不请求能力或路径信息。 */
   const refreshWorkspaces = useCallback(async function refreshWorkspaces(): Promise<readonly WorkspaceSummary[]> {
+    const serial=workspacesSerialRef.current;
     try {
       const response = await fetch("/api/workspaces");
       if (!response.ok) return [];
       const payload = await response.json() as { workspaces?: WorkspaceSummary[]; directoryPickerAvailable?: boolean };
+      if(serial!==workspacesSerialRef.current)return workspacesRef.current;
       const next = payload.workspaces ?? [];
       // 内容未变时保留旧引用：registry effect 以 workspaces 引用为依赖，保留引用可阻断重复全量刷新（P17 问题3）。
       if (!sameWorkspaceList(workspacesRef.current, next)) {
@@ -158,7 +175,22 @@ export function SessionTaskProvider({ children }: { children: ReactNode }) {
           const response = await fetch(`/api/workspaces/${encodeURIComponent(workspace.workspaceId)}/sessions`);
           if (!response.ok) return;
           const payload = await response.json() as { sessions?: WebSessionDto[] };
+          if (!workspacesRef.current.some(function present(w){return w.workspaceId===workspace.workspaceId;})) return;
           manager.syncWorkspaceSessions(workspace.workspaceId, payload.sessions ?? []);
+          // 只复核本页打开后有更新的终态摘要。初次载入旧清单不产生历史未读，也不逐条读正文。
+          await Promise.all((payload.sessions??[]).map(async function terminal(session){
+            if(session.updatedAt<listingStarted.current || (session.runtimeStatus!=="completed" && session.runtimeStatus!=="failed"))return;
+            const key=createWorkspaceSessionKey(workspace.workspaceId,session.id);
+            if(terminalVersions.current.get(key)===session.updatedAt)return;
+            const response=await fetch(sessionApiUrl(workspace.workspaceId,session.id,"/turn-state")!);
+            if(!response.ok)return;
+            const turn=await response.json();
+            if(manager.getSessionSnapshot(key)?.session.updatedAt!==session.updatedAt)return;
+            if(turn.turnId && typeof turn.completedAt==="number" && (turn.status==="completed" || turn.status==="failed")){
+              manager.observeListedTerminal(key,turn.turnId,turn.status==="completed"?"turn_completed":"turn_failed",turn.completedAt);
+              terminalVersions.current.set(key,session.updatedAt);
+            }
+          }));
           if (!readableWorkspacesRef.current.has(workspace.workspaceId)) {
             readableWorkspacesRef.current.add(workspace.workspaceId);
             setThreadDirectoryRevisions(function hostBecameReadable(current) { return current[workspace.workspaceId] === undefined ? { ...current, [workspace.workspaceId]: 1 } : current; });
@@ -319,7 +351,7 @@ export function SessionTaskProvider({ children }: { children: ReactNode }) {
   // 取消观察后立即回到 idle，避免断线提示残留在没有协作组的会话上。
   const effectiveThreadEventsState: ThreadEventsState = threadWatch ? threadEventsState : "idle";
 
-  return <SessionTaskContext.Provider value={{ manager, loading, workspaces, directoryPickerAvailable, refreshWorkspaces, refreshSessions, removeSession, removeWorkspace, observeThreadGroup, threadGroupRevision, invalidateThreadDirectory, threadDirectoryRevisions, threadEventsState: effectiveThreadEventsState }}>{children}</SessionTaskContext.Provider>;
+  return <SessionTaskContext.Provider value={{ workspacePickerIntent,workspacePickerOpen,setWorkspacePickerOpen,manager, loading, workspaces, directoryPickerAvailable, refreshWorkspaces, refreshSessions, removeSession, removeWorkspace, observeThreadGroup, threadGroupRevision, invalidateThreadDirectory, threadDirectoryRevisions, threadEventsState: effectiveThreadEventsState }}>{children}</SessionTaskContext.Provider>;
 }
 
 // 下边两个函数Chat 和 Work 共用同一套

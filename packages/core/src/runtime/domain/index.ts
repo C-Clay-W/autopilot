@@ -72,6 +72,8 @@ export type SessionStatus = "idle" | "running" | "waiting_approval" | "waiting_u
 
 /** Session 实体。 */
 export interface Session {
+  /** 子会话的不可变来源；模型历史由私有快照端口管理。 */
+  readonly forkSource?: { version: 1; sessionId: string; turnId: string };
   /** 受信宿主创建时冻结；不从页面/目录推断，不授予业务派工资格。 */
   readonly managedExecution?: { hostId: string; requestId: string; threadPolicy: "disabled" };
   /** 仅新建 Work 会话由 Core 写入，旧记录不能由 save 升级来源。 */

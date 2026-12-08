@@ -1,7 +1,8 @@
 /**
  * PolicyEngine：工具执行前唯一的强制策略入口，合并硬门禁、Skill、审批、grant、Trust 与权限模式。
  */
-import { isExternalTaskFileSetConstraint, isTaskFileSetDeclarationConstraint } from "../../runtime/domain/approval";
+import path from "node:path";
+import { isViteBuildConstraint, isExternalTaskFileSetConstraint, isTaskFileSetDeclarationConstraint } from "../../runtime/domain/approval";
 import { SANDBOX_ERROR_CODES } from "../../runtime/domain/sandbox-policy";
 import { isWorkspaceCommandConstraint } from "./permissions/command-policy";
 import { TOOL_ERROR_CODES } from "./tool-error";
@@ -23,6 +24,9 @@ export interface PolicyEvaluationInput {
   hostExecution?: boolean;
 }
 
+/** 只有执行器补齐受信执行边界后的规范类型检查可参与明确授权。 */
+function isExactTypecheck(facts:ToolActionFacts){return facts.toolName==="run_command" && !!facts.typecheckTargets && facts.stableConstraint?.startsWith("cmd:check:")===true;}
+
 /** 唯一策略决策器；顺序固定为 hard deny、Skill、操作审批、grant、Trust/模式自动放行、请求审批。 */
 export class PolicyEngine {
   /**
@@ -37,6 +41,8 @@ export class PolicyEngine {
     if (this.requiresSingleApproval(context, facts)) return false;
     // 集合声明（工作区与外部）必须逐次审批：旧集合 grant 不能静默放行后续的新清单声明（增量要用户明确确认）。
     if (isTaskFileSetDeclarationConstraint(facts.stableConstraint)) return false;
+    if(facts.windowsOperation?.kind==="read")return true;
+    if(isExactTypecheck(facts) || facts.windowsOperation?.kind==="move" && facts.stableConstraint?.startsWith("cmd:move:"))return true;
     if (context.permissionMode === "ask" && facts.toolName === "run_command") return isWorkspaceCommandConstraint(facts.stableConstraint);
     return true;
   }
@@ -44,6 +50,7 @@ export class PolicyEngine {
   /** 删除、推送、未能判定效果的进程与 MCP 保留人工授权。 */
   requiresSingleApproval(context: ToolExecutionContext, facts: ToolActionFacts): boolean {
     if (facts.risk === "destructive" || facts.requireSingleApproval || facts.operation === "mcp_tools_call" || isExternalTaskFileSetConstraint(facts.stableConstraint)) return true;
+    if(isExactTypecheck(facts))return false;
     return context.permissionMode !== "ask" && !facts.externalExecutionTarget && facts.risk === "unknown" && ["run_command", "start_background_job"].includes(facts.toolName);
   }
 
@@ -113,6 +120,22 @@ export class PolicyEngine {
           allowedApprovalDecisions: input.hostExecution === true ? ["allow_once", "deny"] : ["allow_once", "allow_session", "allow_workspace", "deny"],
         };
       }
+    }
+    if(facts.windowsOperation?.kind==="read"){
+      if(grantMatched || context.permissionMode==="full_access" || context.permissionMode==="auto_approve" && !facts.windowsOperation.external)return {decision:"allow",reason:"已核实精确的文件读取范围",...base};
+      return {decision:"approval_required",reason:facts.approval!.reason,...base,allowedApprovalDecisions:["allow_once","allow_session","allow_workspace","deny"]};
+    }
+    if(facts.localCommand?.kind==="vite" && isViteBuildConstraint(facts.stableConstraint)){
+      return grantMatched?{decision:"allow",reason:"已记住此项目的相同构建",...base}
+        :{decision:"approval_required",reason:"允许在当前目录执行项目的 Vite 构建。选择记住后，仅复用此项目、命令、配置和依赖相同的构建；变化时重新询问。",...base,allowedApprovalDecisions:["allow_once","allow_workspace","deny"]};
+    }
+    if(facts.windowsOperation?.kind==="move" && facts.stableConstraint?.startsWith("cmd:move:")){
+      const [source,destination]=facts.windowsOperation.targets.map(function relative(target){return path.relative(facts.commandCwd!,target);});
+      return grantMatched?{decision:"allow",reason:"已授权相同文件迁移",...base}:{decision:"approval_required",reason:"迁移 "+source+" → "+destination+"。仅记住相同源、目标、内容摘要和执行范围；变化时重新询问。",...base,allowedApprovalDecisions:["allow_once","allow_session","allow_workspace","deny"]};
+    }
+    if(isExactTypecheck(facts) && !facts.nodeSyntaxCheck){
+      if(grantMatched)return {decision:"allow",reason:"命中相同类型检查的精确授权",...base};
+      return {decision:"approval_required",reason:"运行工作区的 TypeScript 类型检查，需要确认执行范围",...base,allowedApprovalDecisions:["allow_once","allow_session","allow_workspace","deny"]};
     }
     // ask 的宿主命令保留逐次确认，无隔离事实不再阻止其他模式的安全普通调用。
     if (input.hostExecution === true && context.permissionMode === "ask") {

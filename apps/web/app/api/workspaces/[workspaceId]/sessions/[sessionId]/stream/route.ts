@@ -22,6 +22,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ wor
     const stream = createWebTurnStream({
       ports,
       host: context.turnHost,
+      workScope: context,
       sessionId,
       turnId,
       cursor,

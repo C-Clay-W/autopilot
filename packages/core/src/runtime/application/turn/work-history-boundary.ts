@@ -7,7 +7,7 @@ import { AgentRuntimeError } from "../../protocol/error-code";
 export async function getWorkHistoryRestriction(ports: RuntimePorts, session: Session): Promise<"WORK_HISTORY_READ_ONLY" | undefined> {
   if (session.productMode === "chat") return undefined;
   const turns = await ports.turnStore.list(session.id);
-  if (turns.some(function unverified(turn) { return turn.frozenRunConfig.workContextVersion !== 1 || turn.frozenRunConfig.capabilityCeiling?.productMode !== "work"; })) return "WORK_HISTORY_READ_ONLY";
+  if (turns.some(function unverified(turn) { return turn.frozenRunConfig?.workContextVersion !== 1 || turn.frozenRunConfig.capabilityCeiling?.productMode !== "work"; })) return "WORK_HISTORY_READ_ONLY";
   const checkpoint = await ports.checkpointStore.getLatest(session.id);
   const events = await ports.transcriptStore.getEvents(session.id);
   const ids = new Set(turns.map(function turnId(turn) { return turn.id; }));

@@ -14,6 +14,15 @@ const chatMessageItemSource = readFileSync(path.resolve(__dirname, "../../../app
 const sessionConversationSource = readFileSync(path.resolve(__dirname, "../../../app/chat/hooks/useSessionConversation.ts"), "utf8");
 const sessionTaskContextSource = readFileSync(path.resolve(__dirname, "../../../app/chat/session-task-context.tsx"), "utf8");
 
+it("R2 历史合成容器的恢复资格跟随同回合实时消息",function recoverVisibleTurn(){
+  const live:RealtimeChatMessage={id:"live",turnId:"T",role:"assistant",content:"",optimistic:true,canContinue:false};
+  const saved={...live,optimistic:false,id:"agent-turn-T",canContinue:true};
+  const messages=mergeHistoryIntoChatMessages([live],[saved]);
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({id:"live",canContinue:true});
+  expect(mergeHistoryIntoChatMessages(messages,[{...saved,canContinue:false}])[0].canContinue).toBe(false);
+});
+
 describe("resolveProvisionalSessionView", function provisionalSessionViewSuite() {
   it("已有临时会话时点击新建仍显示空白草稿", function keepsBlankDraftVisible() {
     expect(resolveProvisionalSessionView({ workspaceId: "workspace-a", sessionId: "session-a" }, "workspace-a", ""))

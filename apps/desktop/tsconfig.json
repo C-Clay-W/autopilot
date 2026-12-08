@@ -11,5 +11,5 @@
     "resolveJsonModule": true,
     "outDir": ".webpack/types"
   },
-  "include": ["src", "test", "*.ts", "scripts"]
+  "include": ["src", "plugins", "test", "*.ts", "scripts"]
 }

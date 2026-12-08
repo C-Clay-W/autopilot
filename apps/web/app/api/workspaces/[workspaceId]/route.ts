@@ -1,9 +1,10 @@
 /**
  * DELETE /api/workspaces/:workspaceId — 仅注销工作区 Registry 条目。
  *
- * 不删除目录、Trust、stateRoot、Session 或正在运行的 Turn。
+ * 等待本宿主的执行收尾，保留目录、Trust、stateRoot 和会话历史。
  */
 
+import { validateWorkJobRequestSource } from "@/lib/workspace-host/web-workspace-jobs";
 import { NextResponse } from "next/server";
 import { getWebWorkspaceHost, toWorkspaceErrorResponse } from "@/lib/workspace-host/web-workspace-server";
 
@@ -13,7 +14,9 @@ function isWorkspaceId(value: string): boolean {
 }
 
 /** 仅从 Registry 注销指定工作区。 */
-export async function DELETE(_request: Request, { params }: { params: Promise<{ workspaceId: string }> }) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ workspaceId: string }> }) {
+  const rejected=validateWorkJobRequestSource(request,true);
+  if(rejected)return rejected;
   try {
     const { workspaceId } = await params;
     if (!isWorkspaceId(workspaceId)) return NextResponse.json({ error: "工作区标识无效", code: "INVALID_WORKSPACE_ID" }, { status: 400 });

@@ -26,6 +26,8 @@ export interface CreateModelSamplerInput {
 /** Factory 注入的受信协议实现；测试可据此验证重复注册与唯一选择。 */
 export interface ModelSamplerFactoryOptions {
   adapters?: readonly ProviderProtocolAdapter[];
+  /** 内置协议可使用受信宿主提供的 fetch，缺省使用平台 fetch。 */
+  fetch?: typeof fetch;
 }
 
 /**
@@ -33,6 +35,9 @@ export interface ModelSamplerFactoryOptions {
  * 实现者负责根据 ModelRef 与凭据创建具体的 ModelSampler 实例。
  */
 export interface ModelSamplerFactory {
+  /** 同一宿主中，独立视觉模型请求也可沿用此传输。 */
+  readonly fetch?: typeof fetch;
+
   /**
    * 根据模型引用与凭据创建 ModelSampler。
    * @param ref 模型引用；可能为 undefined（表示使用 Runtime 默认模型）

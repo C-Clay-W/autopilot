@@ -43,6 +43,8 @@ export { normalizeProviderBaseUrl, resolveAutopilotSettings } from "../config/au
 
 /** 启动新 turn 的输入。 */
 export interface StartTurnInput {
+  /** 普通 Work 宿主展示的首条用户原文，不含宿主附加的文件上下文。 */
+  displayPrompt?:string;
   sessionId: string;
   /** 若调用方需要指定 turn ID（例如 Web 宿主已写入旧 session-store），可传入；否则 Runtime 自动生成。 */
   turnId?: string;
@@ -52,8 +54,8 @@ export interface StartTurnInput {
   messages?: AgentMessage[];
   /** 宿主已解析的首轮 Skill 身份；只保存 ID/hash，不携带 Skill 正文。 */
   activeSkills?: Array<{ skillId: string; contentHash: string }>;
-  /** 声明本 Turn 从 claimed queue 连续启动；Core 将注入最近 Todo 快照，普通新 Turn 不设置。 */
-  continuity?: { source: "claimed_queue" };
+  /** 领取队列或明确接续上一回合时继承 Todo；手动续做须匹配当前会话基线 ID。 */
+  continuity?: { source: "claimed_queue" } | { source:"explicit_continuation"; previousTurnId:string };
   runConfig?: Partial<RunConfig>;
   signal?: AbortSignal;
 }
@@ -79,6 +81,10 @@ export interface CancelTurnInput {
 
 /** 向运行中 turn 注入 steer 输入。 */
 export interface SteerTurnInput {
+  /** 文件摘录已冻结进 content，回放使用原始输入。 */
+  displayContent?: string;
+  fileMentions?: import("../domain/input-inbox").InboxFileMention[];
+
   sessionId: string;
   turnId: string;
   content: string;

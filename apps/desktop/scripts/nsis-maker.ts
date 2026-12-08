@@ -2,6 +2,7 @@
 import { MakerBase, type MakerOptions } from "@electron-forge/maker-base";
 import type { ForgePlatform } from "@electron-forge/shared-types";
 import { build, Platform, Arch, type Configuration } from "electron-builder";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 
 /** 当前用户安装保留用户数据，安装完成后由用户自行启动应用。 */
@@ -16,7 +17,7 @@ export const windowsInstaller: Configuration = {
   nsis: {
     oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true,
     runAfterFinish: false, deleteAppDataOnUninstall: false, createDesktopShortcut: true,
-    installerLanguages: ["zh_CN", "en_US"], displayLanguageSelector: false,
+    installerLanguages: ["zh_CN", "zh_TW", "en_US"], displayLanguageSelector: false,
     include: resolve(__dirname, "installer.nsh"),
   },
 };
@@ -30,6 +31,12 @@ export class MakerNSIS extends MakerBase<Record<string, never>> {
   /** 使用当前目标架构和已打包目录，返回实际安装包路径供 Forge 记录。 */
   async make({ dir, makeDir, targetArch }: MakerOptions): Promise<string[]> {
     if (targetArch !== "x64" && targetArch !== "arm64") throw new Error("Windows installer supports x64 or arm64");
+    // 在可执行目标架构上用随包 Node 加载主进程依赖，拦住文件缺失的预打包目录。
+    if (process.arch === targetArch) {
+      execFileSync(resolve(dir, "resources/node20/node.exe"), ["-e", "require('./node_modules/@autopilot-agent/core'); require('./node_modules/@autopilot-agent/adapters')"], {
+        cwd: resolve(dir, "resources/app"), stdio: "inherit", windowsHide: true,
+      });
+    }
     return build({
       projectDir: resolve(__dirname, ".."), prepackaged: dir,
       targets: Platform.WINDOWS.createTarget("nsis", targetArch === "x64" ? Arch.x64 : Arch.arm64),

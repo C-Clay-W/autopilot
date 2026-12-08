@@ -34,7 +34,7 @@ describe("Workspace API", function workspaceApiSuite() {
     const invalidToken = await openWorkspace(new Request("http://localhost/api/workspaces/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ selectionToken: "C:/secret" }) }));
     expect(invalidToken.status).toBe(400);
     setWebWorkspaceHostForTest({ removeWorkspace: vi.fn(async function remove() { return false; }) } as unknown as WebWorkspaceHost);
-    const response = await removeWorkspace(new Request("http://localhost/api/workspaces/v1-1234567890abcdef", { method: "DELETE" }), { params: Promise.resolve({ workspaceId: "v1-1234567890abcdef" }) });
+    const response = await removeWorkspace(new Request("http://localhost/api/workspaces/v1-1234567890abcdef", { method: "DELETE",headers:{origin:"http://localhost"} }), { params: Promise.resolve({ workspaceId: "v1-1234567890abcdef" }) });
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({ code: "WORKSPACE_NOT_FOUND" });
   });

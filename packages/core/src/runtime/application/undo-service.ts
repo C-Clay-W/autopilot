@@ -40,6 +40,7 @@ export async function resolveFileMutationTarget(workspaceRoot: string, mutationP
 export interface UndoPreview {
   status: "available" | "unavailable";
   turnId?: string;
+  revision?: string;
   files: Array<{ path: string; operation: FileMutation["operation"] }>;
   reason?: "UNDO_NOT_FOUND" | "UNDO_NON_REVERSIBLE" | "UNDO_CONFLICT" | "WORKSPACE_NOT_TRUSTED";
 }
@@ -241,8 +242,8 @@ export function createUndoService(ports: RuntimePorts): UndoService {
   }
 
   /** 选择最近一个包含 canonical 文件变更的 Turn；任一不可撤销记录都会整体 fail closed。 */
-  async function findCandidate(sessionId: string): Promise<{ mutations: FileMutation[]; workspaceRoot: string } | null> {
-    await reconcilePrepared(sessionId);
+  async function findCandidate(sessionId: string, reconcile=true): Promise<{ mutations: FileMutation[]; workspaceRoot: string } | null> {
+    if(reconcile)await reconcilePrepared(sessionId);
     const available = (await ports.fileMutationStore.listBySession(sessionId)).filter(function candidate(item) {
       return item.status === "applied" && item.operation !== "undo" && !item.undoneBy;
     });
@@ -258,26 +259,36 @@ export function createUndoService(ports: RuntimePorts): UndoService {
     return { mutations: allTurnMutations.sort(function reverseOrder(left, right) { return right.createdAt - left.createdAt; }), workspaceRoot };
   }
 
+  /** 按已记账修改的身份固定预览批次，防止确认期间同轮又产生新修改。 */
+  function revision(mutations:FileMutation[]){return createHash("sha256").update(JSON.stringify(mutations.map(function id(m){return m.id;}))).digest("hex");}
+
   /** 返回 preview；仅由 CLI 等显式宿主 action 调用，绝不从模型 prompt 触发。 */
-  async function preview(input: { sessionId: string }): Promise<UndoPreview> {
-    if (await reconcileUndoTransactions(input.sessionId)) return { status: "unavailable", files: [], reason: "UNDO_CONFLICT" };
-    const candidate = await findCandidate(input.sessionId);
+  async function preview(input: { sessionId: string; expectedTurnId?:string }): Promise<UndoPreview> {
+    // 卡片预览只读；未收敛的 journal 或 prepared 修改需由原恢复流程处理。
+    const unresolved=input.expectedTurnId
+      ? (await ports.fileMutationStore.listUndoTransactions(input.sessionId)).some(function pending(t){return t.status!=="completed" && !(t.status==="failed" && t.files.every(function restored(f){return f.status==="compensated";}));}) ||
+        (await ports.fileMutationStore.listBySession(input.sessionId)).some(function pending(m){return m.status==="prepared";})
+      : await reconcileUndoTransactions(input.sessionId);
+    if(unresolved)return {status:"unavailable",files:[],reason:"UNDO_CONFLICT"};
+    const candidate = await findCandidate(input.sessionId,!input.expectedTurnId);
+    if(candidate && input.expectedTurnId && candidate.mutations[0]?.turnId!==input.expectedTurnId)return {status:"unavailable",turnId:candidate.mutations[0]?.turnId,files:[],reason:"UNDO_CONFLICT"};
     if (!candidate) return { status: "unavailable", files: [], reason: "UNDO_NOT_FOUND" };
     const files = candidate.mutations.map(function summarize(mutation) { return { path: mutation.path, operation: mutation.operation }; });
     if (candidate.mutations.some(function notReversible(mutation) { return !mutation.reversible; })) return { status: "unavailable", turnId: candidate.mutations[0]?.turnId, files, reason: "UNDO_NON_REVERSIBLE" };
     if (!candidate.workspaceRoot) return { status: "unavailable", turnId: candidate.mutations[0]?.turnId, files, reason: "WORKSPACE_NOT_TRUSTED" };
     if (!await verifyCandidateCurrent(candidate)) return { status: "unavailable", turnId: candidate.mutations[0]?.turnId, files, reason: "UNDO_CONFLICT" };
-    return { status: "available", turnId: candidate.mutations[0]?.turnId, files };
+    return { status: "available", revision:revision(candidate.mutations), turnId: candidate.mutations[0]?.turnId, files };
   }
 
   /** 执行已 preview 的 Undo；任何 SHA、blob、路径或 IO 异常都停止并尝试补偿。 */
-  async function execute(input: { sessionId: string; confirmed: true }): Promise<UndoResult> {
-    const safePreview = await preview({ sessionId: input.sessionId });
+  async function execute(input: { sessionId: string; confirmed: true; expectedTurnId?:string; expectedRevision?:string }): Promise<UndoResult> {
+    const safePreview = await preview(input);
     if (safePreview.status !== "available" || !safePreview.turnId) {
       throw new RuntimeError("RUNTIME_ERROR", `UNDO_NOT_AVAILABLE:${safePreview.reason ?? "UNKNOWN"}`);
     }
-    const candidate = await findCandidate(input.sessionId);
+    const candidate = await findCandidate(input.sessionId,!input.expectedTurnId);
     if (!candidate || !candidate.workspaceRoot) throw new RuntimeError("RUNTIME_ERROR", "UNDO_NOT_AVAILABLE");
+    if(candidate.mutations[0]?.turnId!==safePreview.turnId || input.expectedTurnId && safePreview.turnId!==input.expectedTurnId || input.expectedRevision && revision(candidate.mutations)!==input.expectedRevision)throw new RuntimeError("RUNTIME_ERROR","UNDO_CONFLICT");
     const turn = await ports.turnStore.get(safePreview.turnId);
     if (!turn || turn.sessionId !== input.sessionId || turn.frozenRunConfig.workspaceTrusted !== true) throw new RuntimeError("RUNTIME_ERROR", "WORKSPACE_NOT_TRUSTED");
     const policy = new PolicyEngine().evaluate({
@@ -296,6 +307,9 @@ export function createUndoService(ports: RuntimePorts): UndoService {
     });
     if (policy.decision === "deny") throw new RuntimeError("RUNTIME_ERROR", "UNDO_POLICY_DENIED");
     return withMutationLocks(candidate.workspaceRoot, candidate.mutations.map(function mutationPath(mutation) { return mutation.path; }), async function commitUnderWorkspaceLock() {
+      const latest=await ports.fileMutationStore.listBySession(input.sessionId);
+      const available=latest.filter(function applied(m){return m.status==="applied" && m.operation!=="undo" && !m.undoneBy;}).sort(function newest(a,b){return b.createdAt-a.createdAt;});
+      if(available[0]?.turnId!==safePreview.turnId || revision(available.filter(function same(m){return m.turnId===safePreview.turnId;}))!==revision(candidate.mutations))throw new RuntimeError("RUNTIME_ERROR","UNDO_CONFLICT");
       if (!await verifyCandidateCurrent(candidate)) throw new RuntimeError("RUNTIME_ERROR", "UNDO_CONFLICT");
       const now = ports.clock.now();
       const transaction: UndoTransaction = {
@@ -375,6 +389,6 @@ export function createUndoService(ports: RuntimePorts): UndoService {
 
 /** Runtime 暴露的 Undo 能力；调用方必须已完成独立的用户确认。 */
 export interface UndoService {
-  preview(input: { sessionId: string }): Promise<UndoPreview>;
-  execute(input: { sessionId: string; confirmed: true }): Promise<UndoResult>;
+  preview(input: { sessionId: string; expectedTurnId?:string }): Promise<UndoPreview>;
+  execute(input: { sessionId: string; confirmed: true; expectedTurnId?:string; expectedRevision?:string }): Promise<UndoResult>;
 }

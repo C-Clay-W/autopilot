@@ -11,6 +11,7 @@ import { createNodeWorkspaceAdapter } from "./workspace-adapter";
 import { createNodeApprovalStore } from "./stores/node-approval-store";
 import { createNodeExternalPermissionProjector } from "./settings/node-external-permission-projector";
 import { createNodeHostMutationProtection } from "./host-mutation-protection";
+import { createNodeSessionForkStore } from "./stores/node-session-fork-store";
 import { createNodeCheckpointStore } from "./stores/node-checkpoint-store";
 import { createNodeCredentialStore } from "./stores/node-credential-store";
 import { createNodeEventSink } from "./stores/node-event-sink";
@@ -63,6 +64,7 @@ export function createNodeRuntimePorts(options: NodeRuntimePortsOptions): Runtim
     hostMutationProtection: options.productMode === "chat" ? undefined : createNodeHostMutationProtection(options),
     threadStore: createNodeThreadStore(options.stateRoot),
     sessionStore: createNodeSessionStore({ ...storeOptions, productMode: options.productMode }),
+    sessionForkStore: options.productMode === "chat" ? undefined : createNodeSessionForkStore(options.stateRoot),
     checkpointStore: createNodeCheckpointStore(storeOptions),
     transcriptStore: createNodeTranscriptStore(storeOptions),
     credentialStore: createNodeCredentialStore({ env: options.env, userSettingsPath: options.userSettingsPath }),

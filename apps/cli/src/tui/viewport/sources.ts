@@ -28,7 +28,7 @@ import {
   splitMarkdownTableRow,
 } from "../markdown/table.js";
 import type { CliTuiSnapshot, CliTuiTimelineEvent, CliTuiTranscriptItem } from "../types.js";
-import { getTuiTurnItems, getTuiTurnTodo } from "../timeline/turn-items.js";
+import { formatTuiModelRecovery, getTuiConnectionRetries, getTuiTurnItems, getTuiTurnTodo, isTuiConnectionRetry } from "../timeline/turn-items.js";
 import { getTuiTodoDisplay, getTuiTodoStatusLabel } from "../todo-list.js";
 
 /** 将对用户安全公开的时间线事件转换为备用屏内的纯文本行。 */
@@ -49,7 +49,7 @@ function formatTuiViewportEvent(event: CliTuiTimelineEvent): string | undefined 
   }
   if (event.type === "approval_required") return `Approval required · ${event.toolName}: ${event.reason}`;
   if (event.type === "input_queued") return "Additional instruction queued; waiting for the current step";
-  if (event.type === "model_recovery") return `Recovering · ${event.reason} (${event.attempt}/${event.maxAttempts})`;
+  if (event.type === "model_recovery") return formatTuiModelRecovery(event);
   if (event.type === "context_overflow") return "Context limit reached; organizing before continuing";
   if (event.type === "context_compact_started") return "Context compact started";
   if (event.type === "context_compacted") return `Context compacted: ${event.preTokens} -> ${event.postTokens}`;
@@ -226,7 +226,6 @@ function createTuiPresentationViewportSources(presentation: AgentPresentationSta
   const sources: TimelineLineSource[] = [];
   // 构建 callId 索引供展开分组取回组内调用。
   const callIndex = new Map(selectToolCalls(presentation, turnId).map(function indexToolCall(call) { return [call.callId, call]; }));
-  let index = 0;
   for (const item of getTuiTurnItems(presentation, turnId, events)) {
     if ("type" in item) {
       sources.push({ itemId: `${itemId}:input:${item.inputId}`, text: item.content, spans: createTuiViewportTextSpans(item.content, "accent") });
@@ -234,7 +233,7 @@ function createTuiPresentationViewportSources(presentation: AgentPresentationSta
       continue;
     }
     if (item.kind !== "capability_notice" && (!("turnId" in item) || item.turnId !== turnId)) continue;
-    const sourceId = `${itemId}:presentation:${String(index++)}`;
+    const sourceId = `${itemId}:presentation:${item.kind==="tool_call"?item.callId:item.id}`;
     if (item.kind === "todo") { sources.push(...createTuiTodoSources(item, sourceId, contentWidth, live ? toolGroupsExpanded : true, live, rowLimit)); continue; }
     if (item.kind === "thinking") sources.push({ itemId: sourceId, text: `✢ ${item.summary}`, spans: createTuiViewportTextSpans(`✢ ${item.summary}`, "muted") });
     else if (item.kind === "tool_group") {
@@ -342,6 +341,7 @@ function createTuiViewportEventSources(itemId: string, events: CliTuiTimelineEve
     return sources;
   }
   let answer = "";
+  const retries = getTuiConnectionRetries(events);
   let answerCount = 0;
   let lastAnswerSource: { answerIndex: number } | undefined;
   let progressSourceIndex: number | undefined;
@@ -388,7 +388,9 @@ function createTuiViewportEventSources(itemId: string, events: CliTuiTimelineEve
       continue;
     }
     if (event.type === "status") continue;
-    const text = formatTuiViewportEvent(event);
+    const retry = "stepId" in event && event.stepId ? retries.get(event.stepId) : undefined;
+    if (event.type === "model_recovery" && retry !== undefined && isTuiConnectionRetry(event)) continue;
+    const text = event.type === "reasoning_summary" && event.summary === "正在思考" && retry !== undefined ? retry : formatTuiViewportEvent(event);
     const style = event.type === "tool_started" || event.type === "reasoning_summary" ? "muted" : undefined;
     if (text) {
       const spans = event.type === "tool_result"
@@ -433,7 +435,7 @@ export function createTuiViewportSources(snapshot: CliTuiSnapshot, statusView: C
     } else if (item.kind === "notice" && item.persistent) {
       sources.push({ itemId: item.key, text: item.message });
     } else if (item.kind === "turn" && item.turnId !== snapshot.liveTurnId) {
-      appendEventGroup(item.key, item.events, item);
+      appendEventGroup(item.turnId, item.events, item);
     }
   }
   if (snapshot.activePrompt && !renderedActivePrompt) sources.push({ itemId: snapshot.activePrompt.key, text: snapshot.activePrompt.content, spans: createTuiViewportTextSpans(snapshot.activePrompt.content, "accent") });
@@ -506,7 +508,7 @@ export function createTuiViewportSourceCache(): TuiViewportSourceCache {
     const sources = item.kind === "prompt"
       ? [{ itemId: item.key, text: item.content, spans: createTuiViewportTextSpans(item.content, "accent") }]
       : item.kind === "turn"
-        ? createTuiViewportEventSources(item.key, item.events, contentWidth, item)
+        ? createTuiViewportEventSources(item.turnId, item.events, contentWidth, item)
         : item.kind === "notice" && item.persistent ? [{ itemId: item.key, text: item.message }] : [];
     history.set(item.key, { item, width: contentWidth, decorativeGrid, sources });
     stats.historyBuilds += 1;

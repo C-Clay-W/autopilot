@@ -20,6 +20,8 @@ export type TurnStatus = "running" | "waiting_approval" | "waiting_user_input" |
  * - schemaVersion：持久化 schema 版本，未来迁移用
  */
 export interface Turn {
+  /** Work 提交时的公开原文；模型专用 messages 不作为回放正文。 */
+  displayPrompt?:string;
   id: string;
   sessionId: string;
   status: TurnStatus;

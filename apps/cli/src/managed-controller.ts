@@ -20,7 +20,7 @@ const managedSlashCommands = [
   { name: ORCHESTRATION_TEMPLATE_COMMAND, usage: "/ap-orchestration <流程>", description: "使用 Desktop 设置中的编排模板" },
   { name: "/help", usage: "/help", description: "查看编排主控命令" },
 ];
-const managedSlashDirectory = [...CLI_SLASH_COMMANDS, ...managedSlashCommands];
+const managedSlashDirectory = [...CLI_SLASH_COMMANDS.filter(function ordinaryOnly(command){return command.name!=="/fork" && command.name!=="/attachments";}), ...managedSlashCommands];
 
 export interface ManagedCliSnapshot {
   sessionId?: string; runId?: string; workspaceRoot?: string; status: string; cancelToken?: string; checkoutNotice?: string;

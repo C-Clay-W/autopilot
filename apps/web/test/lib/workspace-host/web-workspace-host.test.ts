@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createNodeTrustPolicy, resolveNodeStateRoot } from "@autopilot-agent/adapters";
+import { createNodeWorkspaceRegistry,createNodeTrustPolicy, resolveNodeStateRoot } from "@autopilot-agent/adapters";
 import { createLocalDirectoryPickerForPlatform, createWebWorkspaceHost, type WebWorkspaceContext } from "@/lib/workspace-host/web-workspace-host";
 
 const temporaryRoots: string[] = [];
@@ -168,6 +168,41 @@ describe("WebWorkspaceHost", function webWorkspaceHostSuite() {
     await host.inspectSelection(second!.selectionToken);
     await expect(host.beginDirectorySelection()).rejects.toMatchObject({ code: "DIRECTORY_INVALID" });
     expect((await host.listWorkspaces()).map(function toId(item) { return item.workspaceId; })).toHaveLength(1);
+  });
+
+  it("父子项目独立，收尾失败保留登记，失效目录仍可移除",async function removeProject(){
+    const globalStateRoot=createTemporaryRoot("registry"),parent=createTemporaryRoot("parent"),child=path.join(parent,"child");
+    fs.mkdirSync(child);
+    const choices=[parent,child];
+    let pending=true;
+    const host=createWebWorkspaceHost({globalStateRoot,async directoryPicker(){return choices.shift();},
+      async createContext(input){
+        return {...createTestContext(input.workspaceId),runtime:{sessions:{async list(){return [];}}},
+          turnHost:{async stop(){return pending?["busy"]:[];},status(){return {sessionId:"s"};},async waitSettled(){return false;}}} as unknown as WebWorkspaceContext;
+      }});
+    for(const root of [parent,child]){
+      await createNodeTrustPolicy({stateRoot:resolveNodeStateRoot({workspaceRoot:root,globalStateRoot})}).grantTrust(root);
+      const selection=await host.beginDirectorySelection();
+      await host.inspectSelection(selection!.selectionToken);
+    }
+    const groups=await host.listWorkspaces(),entry=groups.find(function target(w){return w.displayName==="child";})!;
+    expect(groups).toHaveLength(2);
+    await host.getContext(entry.workspaceId);
+    await expect(host.removeWorkspace(entry.workspaceId)).rejects.toMatchObject({code:"WORK_STOP_PENDING"});
+    expect(await host.listWorkspaces()).toHaveLength(2);
+    pending=false;
+    fs.rmdirSync(child);
+    expect((await host.listWorkspaces()).find(function target(w){return w.workspaceId===entry.workspaceId;})?.available).toBe(false);
+    expect(await host.removeWorkspace(entry.workspaceId)).toBe(true);
+    expect(await host.listWorkspaces()).toHaveLength(1);
+    fs.mkdirSync(child);
+    createNodeWorkspaceRegistry({globalStateRoot}).register(child);
+    const restarted=createWebWorkspaceHost({globalStateRoot,async directoryPicker(){return child;}});
+    expect(await restarted.listWorkspaces()).toHaveLength(1);
+    await expect(restarted.getContext(entry.workspaceId)).rejects.toMatchObject({code:"WORKSPACE_NOT_FOUND"});
+    const explicit=await restarted.beginDirectorySelection();
+    await restarted.inspectSelection(explicit!.selectionToken);
+    expect(await restarted.listWorkspaces()).toHaveLength(2);
   });
 
   it("过期 selection 只返回安全错误，不接受目录路径", async function rejectsExpiredSelection() {

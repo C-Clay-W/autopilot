@@ -19,6 +19,7 @@ interface ActivityIndicatorProps {
   elapsedMs?: number;
   runningSince?: number;
   resuming?: boolean;
+  work?: boolean;
 }
 
 /** 依据共享活动状态选择稳定文案；组件不读取模型原始文本。 */
@@ -34,7 +35,7 @@ function getActivityLabel(activeOperation: ActiveOperation | undefined, toolStar
 }
 
 /** 渲染与 CLI 相同的固定宽度离散活动帧；降低动态偏好时保留静态提示。 */
-export default function ActivityIndicator({ variant = "status", activeOperation, toolStartedAt, activity, running, startedAt, elapsedMs, runningSince, resuming }: ActivityIndicatorProps) {
+export default function ActivityIndicator({ variant = "status", activeOperation, toolStartedAt, activity, running, startedAt, elapsedMs, runningSince, resuming, work = false }: ActivityIndicatorProps) {
   const [now, setNow] = useState(function getInitialTime() { return Date.now(); });
   const [reducedMotion, setReducedMotion] = useState(false);
 
@@ -61,12 +62,12 @@ export default function ActivityIndicator({ variant = "status", activeOperation,
   if (!running) return null;
   if (variant === "scan") return <span className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"><span className="knowledge-ingest-sweep block h-full w-1/4 bg-accent/10" /></span>;
   const view = activity ? resolveWebActivityView({ activity, running, now }) : undefined;
-  if (activity && !view) return null;
+  if (!work && activity && !view) return null;
   const frame = reducedMotion ? "·" : ACTIVITY_FRAMES[Math.floor(now / ACTIVITY_FRAME_MS) % ACTIVITY_FRAMES.length];
   const label = resuming ? "正在恢复" : activeOperation?.kind === "approval" ? "等待授权" : activeOperation?.kind === "question" ? "等待回答" : view?.label ?? getActivityLabel(activeOperation, toolStartedAt);
   const progressTail = activity?.progressTail;
   const duration = elapsedMs === undefined ? undefined : elapsedMs + (runningSince === undefined || resuming ? 0 : Math.max(0, now - runningSince));
   const seconds = duration === undefined ? undefined : Math.floor(duration / 1000);
-  const elapsed = seconds === undefined ? undefined : seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-  return <p className="mt-2 flex items-center gap-2 text-xs text-muted" role="status" aria-live="polite"><span className="inline-block w-3 text-center text-accent" aria-hidden="true">{frame}</span><span>{label}{elapsed ? ` · ${elapsed}` : ""}{progressTail ? ` · ${progressTail}` : ""}</span></p>;
+  const elapsed = seconds === undefined ? undefined : work ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  return <p className="mt-2 flex items-center gap-2 text-xs text-muted" role="status" aria-live="polite"><span className="inline-block w-3 text-center text-accent" aria-hidden="true">{frame}</span><span>{work && <strong>Autopilot{elapsed ? " · " + elapsed : ""} · </strong>}{label}{!work && elapsed ? " · " + elapsed : ""}{progressTail ? ` · ${progressTail}` : ""}</span></p>;
 }

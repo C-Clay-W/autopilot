@@ -7,16 +7,16 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { createNodeTrustPolicy } from "@autopilot-agent/adapters";
-import { canonicalCheckout } from "../src/orchestration-admission";
-import { OrchestrationDesktop } from "../src/orchestration-desktop";
-import { batchDigest, orchestrationId } from "../src/orchestration-service";
-import * as presentation from "../src/orchestration-presentation";
-import type { OrchestrationRunView, OrchestrationUiCommand } from "../src/orchestration-contract";
-import { ManagedTerminalHost } from "../src/managed-terminal-host";
-import { ManagedRuntimeService, type ManagedRuntimeCommand, type ManagedRuntimeIdentity, type ManagedRuntimeReceipt } from "../src/managed-runtime-service";
-import type { ManagedFactsHost } from "../src/managed-facts-host";
-import type { ExecutionReference, OrchestrationAssignment, OrchestrationStep } from "../src/orchestration-store";
-import type { DesktopWorkspace } from "../src/workspace";
+import { canonicalCheckout } from "../src/main/orchestration/orchestration-admission";
+import { OrchestrationDesktop } from "../src/main/orchestration/orchestration-desktop";
+import { batchDigest, orchestrationId } from "../src/main/orchestration/orchestration-service";
+import * as presentation from "../src/shared/orchestration/orchestration-presentation";
+import type { OrchestrationRunView, OrchestrationUiCommand } from "../src/shared/orchestration/orchestration-contract";
+import { ManagedTerminalHost } from "../src/main/terminal/managed-terminal-host";
+import { ManagedRuntimeService, type ManagedRuntimeCommand, type ManagedRuntimeIdentity, type ManagedRuntimeReceipt } from "../src/shared/node/managed-runtime-service";
+import type { ManagedFactsHost } from "../src/main/orchestration/managed-facts-host";
+import type { ExecutionReference, OrchestrationAssignment, OrchestrationStep } from "../src/main/orchestration/orchestration-store";
+import type { DesktopWorkspace } from "../src/shared/workspace";
 
 /** 保留真实 Host 和事实账本，以可记录的 Worker 回执替代进程与模型。 */
 async function fixture(trusted = true, target?: string) {
@@ -293,7 +293,7 @@ test("Desktop r003：主控和委派图形审批与问答保持原按钮，独�
     return [element, ...elements(element.props.children)];
   }
   try {
-    const { OrchestrationActions, RunApprovals } = load("../src/OrchestrationActions.tsx") as typeof import("../src/OrchestrationActions");
+    const { OrchestrationActions, RunApprovals } = load("../src/renderer/orchestration/OrchestrationActions.tsx") as typeof import("../src/renderer/orchestration/OrchestrationActions");
     const run = { id: "run", workspaceId: "workspace", connected: true } as OrchestrationRunView;
     const approval = { state: "pending", approval: { approvalId: "approval", toolName: "write_file", reason: "test", display: {} } };
     const question = { state: "pending", question: { requestId: "question", questions: [{ id: "answer", header: "选择", question: "需要继续吗", options: [{ label: "是", description: "确认" }] }] } };

@@ -26,7 +26,16 @@ export interface WebSessionDto {
 export type WebSessionPinnedSkill = SessionPinnedSkill;
 
 /** Web UI 恢复历史时读取的持久消息 DTO。 */
-export type WebSessionMessageDto = SessionMessage;
+export type WebSessionMessageDto = Omit<SessionMessage, "attachments"> & {
+  attachments?: Array<Omit<NonNullable<SessionMessage["attachments"]>[number], "relativePath">>;
+  createdThreads?: WebCreatedThread[];
+  manualStop?: boolean;
+  frozenReply?: Pick<import("../../../desktop/src/shared/work/work-history-types").WorkLine,"process"|"status"|"terminal"|"durationMs"|"stopSource">;
+  frozenEdits?: import("../../../desktop/src/shared/work/work-file-types").WorkDiffFile[];
+};
+
+/** 某个回合成功创建的协作会话，只保留跳转和可读摘要。 */
+export interface WebCreatedThread { id: string; title: string; summary: string }
 
 /** Web UI 可消费的 Turn 元数据 DTO。 */
 export interface WebTurnDto {
@@ -55,7 +64,7 @@ export function toWebSessionDto(session: CoreSession): WebSessionDto {
 export function toWebAgentEventDto(envelope: AgentEventEnvelope, turnId = envelope.turnId): Record<string, unknown> {
   const { checkpoint: _checkpoint, error: _error, termination: rawTermination, ...event } = envelope.event as unknown as Record<string, unknown>;
   const termination = sanitizeAgentTerminationView(rawTermination);
-  return { seq: envelope.seq, turnId, ...event, ...(termination ? { termination } : {}) };
+  return { seq: envelope.seq, timestamp: envelope.timestamp, turnId, ...event, ...(termination ? { termination } : {}) };
 }
 
 /** 把 Core Turn 映射为 Web 恢复/取消路由使用的稳定 Turn DTO。 */

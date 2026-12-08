@@ -10,10 +10,11 @@ import { createCliSessionTitle, getCliSessionDisplayTitle } from "./session-titl
 import { recordTuiRuntimeErrorDiagnostic } from "./tui/performance-diagnostics.js";
 import { classifyCliError } from "./error-diagnostics.js";
 import { prepareFileMentionContext } from "./file-mention-context.js";
+import { readPromptImagePath } from "./prompt-image-path.js";
 import type { FileMentionReference } from "./file-mention-budget.js";
 import { randomUUID } from "node:crypto";
 import { AgentRuntimeError, normalizeWorkImage } from "@autopilot-agent/core";
-import { createNodeSessionImageStore } from "@autopilot-agent/adapters";
+import { type createNodeUserSettingsService, createNodeSessionImageStore } from "@autopilot-agent/adapters";
 import type {
   AgentEvent,
   AgentEventEnvelope,
@@ -93,6 +94,7 @@ export interface CliControllerResult {
   lines: string[];
   message?: string;
   /** 仅在交互 TUI 的滚动覆盖层显示，不进入通知。 */
+  forkReceipt?: {sessionId:string;sourceSessionId:string;atTurnId:string;title:string};
   infoReport?: string;
   skillOptions?: CliSkillSummary[];
   /** 交互 TTY 用于打开权限 picker；Plain 模式使用同一结果中的稳定 lines。 */
@@ -135,6 +137,8 @@ type CliPermissionGrant = Awaited<ReturnType<CliRuntime["approvals"]["listPersis
 
 /** Controller 创建参数。 */
 export interface CreateCliControllerOptions {
+  /** 普通 CLI 宿主提供用户设置写入；嵌入 Controller 可仅维护自身会话。 */
+  saveSessionSelection?: ReturnType<typeof createNodeUserSettingsService>["saveSessionSelection"];
   runtime?: CliRuntime;
   renderer: CliRenderer;
   sessionId?: string;
@@ -203,6 +207,8 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
   let turnId: string | undefined;
   let executing = 0;
   let stopping = false;
+  const chosenImages = new Map<string,SessionImageRef>();
+  let forkIntent: {key:string;id:string}|undefined;
   let statusRevision = 0;
   let statusQuery: { sessionId?: string; turnId?: string; generation: number; revision: number; subscribers: Set<AbortSignal | undefined>; promise: Promise<CliStatusView> } | undefined;
   const automaticTitles = new Map<string, string>();
@@ -408,16 +414,25 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
     return result("ok", 0, lines);
   }
 
+  /** 将同一个用户选择合并到目标会话，并由普通 CLI 宿主串行提交到共享用户文件。 */
+  async function saveSelection(targetId:string,choice:Parameters<NonNullable<CreateCliControllerOptions["saveSessionSelection"]>>[0],modelProfile?:{reasoningProfile:{effort:ReasoningEffort}|undefined}){
+    const sessions=options.runtime!.sessions;
+    async function applySession(){
+      const current=await sessions.get(targetId);
+      const patch="effort" in choice?{reasoningProfile:{...current?.defaultRunConfig?.reasoningProfile,effort:choice.effort}}:choice;
+      return sessions.setDefaultRunConfig(targetId,{...current?.defaultRunConfig,...patch,...modelProfile});
+    }
+    if(options.saveSessionSelection)await options.saveSessionSelection(choice,applySession);
+    else await applySession();
+  }
+
   /** 读-合并-写入 Session 默认权限，只改变 permissionMode 并保留其他配置字段。 */
   async function setPermissionMode(mode: CliPermissionMode): Promise<CliControllerResult> {
     if (!sessionId) return result("error", 2, [], "CLI_SESSION_REQUIRED");
     if (!options.runtime?.sessions) return result("error", 1, [], "CLI_RUNTIME_NOT_ATTACHED");
     const session = await options.runtime.sessions.get(sessionId);
     if (!session) return result("error", 1, [], "SESSION_NOT_FOUND");
-    await options.runtime.sessions.setDefaultRunConfig(sessionId, {
-      ...(session.defaultRunConfig ?? {}),
-      permissionMode: mode,
-    });
+    await saveSelection(sessionId,{permissionMode:mode});
     statusRevision++;
     const statusView = await getStatusView();
     const suffix = "；下次安全恢复或新回合生效，已经执行的动作不变";
@@ -522,7 +537,8 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
     if (!inbox || typeof inbox.claimNext !== "function") return;
     for (let iteration = 0; iteration < CLI_MAX_AUTO_QUEUED_TURNS; iteration += 1) {
       if (!CLI_QUEUE_CLAIMABLE_STATUSES.has(projector.getProjection().status)) return;
-      const claimed = await inbox.claimNext({ sessionId });
+      const nextQueue={sessionId,queueOnly:true};
+      const claimed = await inbox.claimNext(nextQueue);
       if (!claimed) return;
       const queuedImages = claimed.attachments.length && options.workspaceRoot
         ? await Promise.all(claimed.attachments.map(async function resolveImage(attachment) { return (await createNodeSessionImageStore(options.workspaceRoot!).read({ sessionId: sessionId!, id: attachment.id })).image; }))
@@ -571,23 +587,41 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
   }
 
   /** 启动新 turn，或将运行中的普通输入按 Web 同一语义投递为 steer/queue。 */
-  async function submitPrompt(content: string, delivery?: "steer" | "queue", images?: Extract<CliAction, { type: "submit_prompt" }>["images"]): Promise<CliControllerResult> {
+  async function submitPrompt(content: string, delivery?: "steer" | "queue", images?: Extract<CliAction, { type: "submit_prompt" }>["images"], displayPrompt=content): Promise<CliControllerResult> {
     if (stopping) return result("error", 1, [], "CLI_HOST_STOPPING");
     const submittedTurnId = turnId;
     const submittedStatus = projector.getProjection().status;
     if (!sessionId) return result("error", 1, [], "CLI_SESSION_REQUIRED");
     if (!options.runtime) return result("error", 1, [], "CLI_RUNTIME_NOT_ATTACHED");
-    if ((images?.length ?? 0) > 10 || (images?.length && !options.workspaceRoot)) return result("error", 2, [], "CLI_IMAGE_INVALID");
+    if(options.getRuntimeStatusDefaults && options.runtime.sessions?.get && submittedStatus!=="running" && submittedStatus!=="waiting_approval" && submittedStatus!=="waiting_user_input"){
+      const target=await options.runtime.sessions.get(sessionId);
+      const ref=target?.defaultRunConfig?.modelRef;
+      if(target?.forkSource && ref && !findModelCapability(ref.modelId,ref.provider))return result("error",2,[],"分支选定的模型已不可用，请用 /model 重新选择");
+    }
+    if ((images?.length ?? 0)+chosenImages.size > 10 || (images?.length && !options.workspaceRoot)) return result("error", 2, [], "CLI_IMAGE_INVALID");
     if (submittedStatus === "waiting_user_input") {
-      if (images?.length) return result("error", 2, [], "结构化问题只接受选项编号或自定义文本");
+      if (images?.length || chosenImages.size) return result("error", 2, [], "结构化问题只接受选项编号或自定义文本");
       return answerQuestion(content, projector.getProjection().questionRequestId);
     }
     const normalized = await Promise.all((images ?? []).map(async function normalize(image) { const result = await normalizeWorkImage(image); return { name: image.name, mimeType: result.mimeType, bytes: result.bytes }; }));
+    try {
+      const attachment = options.workspaceRoot ? await readPromptImagePath(content, options.workspaceRoot) : undefined;
+      if (attachment) {
+        const image = await normalizeWorkImage(attachment);
+        if (!normalized.some(function same(current) { return Buffer.from(current.bytes).equals(image.bytes); })) {
+          if (normalized.length >= 10) return result("error", 2, [], "每条输入最多可附加 10 张图片");
+          normalized.push({ name: attachment.name, mimeType: image.mimeType, bytes: image.bytes });
+        }
+      }
+    } catch (error) {
+      return result("error", 2, [], error instanceof Error && error.message === "CLI_IMAGE_PATH_DENIED" ? "图片路径的读取受权限限制" : "无法读取或解析指定路径的图片");
+    }
     if (normalized.reduce(function total(size, image) { return size + image.bytes.byteLength; }, 0) > 20 * 1024 * 1024) return result("error", 2, [], "CLI_IMAGE_INVALID");
     const imageStore = options.workspaceRoot ? createNodeSessionImageStore(options.workspaceRoot) : undefined;
-    const stored = [];
+    const stored = [...chosenImages.values()];
     for (const image of normalized) stored.push(await imageStore!.put({ sessionId, ...image }));
     if (options.handoffPrompt) {
+      chosenImages.clear();
       const mentions = options.workspaceRoot ? await prepareFileMentionContext(content, options.workspaceRoot) : undefined;
       return result("ok", 0, mentions?.notices ?? [], { preparedPrompt: { content, delivery, attachments: stored, selectedSkills: toInboxSkillRefs(), activeSkills: selectedSkills.map(function active(skill) { return { skillId: skill.skillId, contentHash: skill.contentHash }; }), fileMentions: mentions?.references } });
     }
@@ -597,7 +631,8 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
       if (recoverable?.recoverable) return resume();
     }
     if ((status === "running" || status === "waiting_approval") && submittedTurnId) {
-      const input = await options.runtime.turns.steer({
+      let input;
+      try { input = await options.runtime.turns.steer({
         sessionId,
         turnId: submittedTurnId,
         content,
@@ -605,11 +640,17 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
         delivery: delivery ?? "steer",
         selectedSkills: toInboxSkillRefs(),
       });
+      } catch(error){
+        if(error instanceof AgentRuntimeError && error.code==="TURN_NOT_RESUMABLE")return result("error",2,["上一回合已结束，此条尚未执行。按 ↑ 取回原文后可重新发送。"],"TURN_NOT_RESUMABLE");
+        throw error;
+      }
+      chosenImages.clear();
       return result("ok", 0, [`input queued: ${input.inputId} (${input.delivery})`], { submittedInput: { inputId: input.inputId, delivery: input.delivery } });
     }
     if (delivery === "queue") return result("error", 2, [], "CLI_QUEUE_REQUIRES_ACTIVE_TURN");
     await updateSessionTitle(sessionId, content, true);
-    const input: StartTurnInput = {
+    const input: StartTurnInput & {displayPrompt:string} = {
+      displayPrompt,
       sessionId,
       content,
       messages: stored.length ? [createImageMessage(content, stored)] : undefined,
@@ -617,7 +658,9 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
         return { skillId: skill.skillId, contentHash: skill.contentHash };
       }) : undefined,
     };
-    return consume(options.runtime.turns.start(input));
+    const response=await consume(options.runtime.turns.start(input));
+    if(response.kind==="ok")chosenImages.clear();
+    return response;
   }
 
   /** 当前目标内逐题收集历史问题答案，按精确requestId提交，原文只交给私有问题服务。 */
@@ -839,7 +882,7 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
     if (!pendingUndoTurnId || !options.runtime?.undo) return result("error", 2, [], "UNDO_CONFIRMATION_REQUIRED");
     const current = await options.runtime.undo.preview({ sessionId });
     if (current.status !== "available" || current.turnId !== pendingUndoTurnId) { pendingUndoTurnId = undefined; return result("error", 2, [], "UNDO_CONFLICT"); }
-    const completed = await options.runtime.undo.execute({ sessionId, confirmed: true });
+    const completed = await options.runtime.undo.execute({ sessionId, confirmed: true,expectedTurnId:pendingUndoTurnId });
     pendingUndoTurnId = undefined;
     if (completed.status !== "completed") return result("error", 1, [], `UNDO_FAILED: ${completed.conflicts.join(",") || "compensation required"}`);
     return result("ok", 0, [`undo completed: ${completed.restoredPaths.join(", ")}`]);
@@ -871,11 +914,10 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
     const session = await options.runtime.sessions.get(sessionId);
     if (!session) return result("error", 1, [], "SESSION_NOT_FOUND");
     const currentEffort = session.defaultRunConfig?.reasoningProfile?.effort ?? options.getRuntimeStatusDefaults?.().reasoningProfile?.effort;
-    if (currentEffort && !capability.requestableEfforts.includes(currentEffort)) return result("error", 2, [], "REASONING_EFFORT_NOT_SUPPORTED");
-    await options.runtime.sessions.setDefaultRunConfig(sessionId, {
-      ...(session.defaultRunConfig ?? {}),
-      modelRef: { provider: capability.provider, modelId: capability.modelId },
-    });
+    const incompatible=currentEffort && !capability.requestableEfforts.includes(currentEffort);
+    if(incompatible && !session.forkSource)return result("error",2,[],"REASONING_EFFORT_NOT_SUPPORTED");
+    const nextEffort=capability.defaultReasoningEffort??capability.requestableEfforts[0] as ReasoningEffort|undefined;
+    await saveSelection(sessionId,{modelRef:{provider:capability.provider,modelId:capability.modelId}},incompatible?{reasoningProfile:nextEffort?{effort:nextEffort as ReasoningEffort}:undefined}:undefined);
     statusRevision++;
     const statusView = await getStatusView();
     const suffix = statusView.source === "turn_frozen" ? "；当前 Turn 保持 frozen，下一个 Turn 生效" : "；下一个 Turn 生效";
@@ -910,10 +952,7 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
     const modelRef = session.defaultRunConfig?.modelRef ?? options.getRuntimeStatusDefaults?.().modelRef;
     const capability = modelRef ? findModelCapability(modelRef.modelId, modelRef.provider) : undefined;
     if (!capability || !capability.requestableEfforts.includes(effort)) return result("error", 2, [], "REASONING_EFFORT_NOT_SUPPORTED");
-    await options.runtime.sessions.setDefaultRunConfig(sessionId, {
-      ...(session.defaultRunConfig ?? {}),
-      reasoningProfile: { effort: effort as ReasoningEffort },
-    });
+    await saveSelection(sessionId,{effort:effort as ReasoningEffort});
     statusRevision++;
     const statusView = await getStatusView();
     const suffix = statusView.source === "turn_frozen" ? "；当前 Turn 保持 frozen，下一个 Turn 生效" : "；下一个 Turn 生效";
@@ -1026,7 +1065,33 @@ export function createCliController(options: CreateCliControllerOptions): CliCon
 
   /** 处理宿主 Action；未进入对应 Runtime Step 的能力返回明确 unavailable。 */
   async function dispatch(action: CliAction): Promise<CliControllerResult> {
-    if (action.type === "submit_prompt") return submitPrompt(action.content, action.delivery, action.images);
+    if (action.type==="fork_session" || action.type==="session_attachments"){
+      if(!options.runtime || !sessionId)return result("error",2,[],"CLI_SESSION_REQUIRED");
+      try{
+        if(action.type==="fork_session"){
+          const key=JSON.stringify([sessionId,action.atTurnId]);
+          if(forkIntent?.key!==key)forkIntent={key,id:randomUUID()};
+          const receipt=await options.runtime.sessions.fork({sourceSessionId:sessionId,atTurnId:action.atTurnId,requestId:action.requestId??forkIntent.id});
+          forkIntent=undefined;
+          return result("ok",0,[JSON.stringify(receipt)],{forkReceipt:receipt});
+        }
+        let cursor:number|undefined;
+        const assets:SessionImageRef[]=[];
+        do{const page=await options.runtime.sessions.listAttachments({sessionId,cursor,limit:100});assets.push(...page.items);cursor=page.nextCursor;}while(cursor!==undefined);
+        if(action.id){
+          const asset=assets.find(function selected(a){return a.id===action.id;});
+          if(!asset)return result("error",2,[],"附件不属于当前会话");
+          if(chosenImages.size>=10 && !chosenImages.has(asset.id))return result("error",2,[],"最多选择 10 张图片");
+          chosenImages.set(asset.id,asset);
+          const line = options.renderer.format === "jsonl"
+            ? JSON.stringify({ type: "attachment_selected", id: asset.id, name: asset.name })
+            : "已选择 " + asset.name;
+          return result("ok", 0, [line]);
+        }
+        return result("ok",0,options.renderer.format==="jsonl"?[JSON.stringify({attachments:assets})]:assets.length?assets.map(function line(a){return a.id+" "+a.name;}):["当前会话没有附件"]);
+      }catch(error){return result("error",2,[],error instanceof AgentRuntimeError?error.message:"无法读取或创建会话");}
+    }
+    if (action.type === "submit_prompt") return submitPrompt(action.content, action.delivery, action.images, action.displayPrompt);
     if (action.type === "approve") return approve(action.decision, action.expected);
     if (action.type === "cancel_turn") return cancelTurn();
     if (action.type === "resume") return resume();

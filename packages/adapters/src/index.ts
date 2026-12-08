@@ -32,6 +32,7 @@ export type { NodeCapabilityLoader } from "./node/create-node-capability-loader"
 export { createNodeRagRuntime } from "./node/rag/node-rag-runtime";
 export type { CreateNodeRagRuntimeOptions } from "./node/rag/node-rag-runtime";
 export { createNodeSettingsLoader, resolveNodeSettingsPaths, resolveNodeUserSettingsPath } from "./node/settings/node-settings-loader";
+export { nodeSystemProxyFetch } from "./node/provider/system-proxy-fetch";
 export type { CreateNodeSettingsLoaderOptions, LoadedNodeSettings, LoadedNodeUserSettings, NodeSettingsLoader, NodeUserSettingsLoader, NodeSettingsPaths } from "./node/settings/node-settings-loader";
 export { ensureUserConfigDirectory, UserConfigDirectoryError } from "./node/settings/user-config-directory";
 export type { EnsureUserConfigDirectoryOptions, UserConfigDirectoryErrorCode } from "./node/settings/user-config-directory";

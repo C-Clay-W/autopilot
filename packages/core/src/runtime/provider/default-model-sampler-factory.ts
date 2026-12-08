@@ -44,9 +44,10 @@ export function createConfiguredModelSampler(
  */
 export function createDefaultModelSamplerFactory(options: ModelSamplerFactoryOptions = {}): ModelSamplerFactory {
   const registry = new ProviderProtocolAdapterRegistry();
-  const adapters = options.adapters ?? createBaselineProtocolAdapters();
+  const adapters = options.adapters ?? createBaselineProtocolAdapters(options.fetch);
   for (const adapter of adapters) registry.register(adapter);
   return {
+    ...(options.fetch ? { fetch: options.fetch } : {}),
     create(input = {}): ModelSampler {
       const { ref, credential, providerConfig } = input;
       if (!ref) return createDefaultModelSampler();
@@ -72,14 +73,14 @@ export function createDefaultModelSamplerFactory(options: ModelSamplerFactoryOpt
 }
 
 /** 创建 Stage 2 registry 的基线 Adapter，保持现有两条 sampler 实现行为。 */
-function createBaselineProtocolAdapters(): ProviderProtocolAdapter[] {
+function createBaselineProtocolAdapters(fetch?: typeof globalThis.fetch): ProviderProtocolAdapter[] {
   return [
     {
       apiProtocol: "openai-responses",
       createSampler(input) {
         const protocolProfile = input.providerConfig.protocolProfile;
         if (protocolProfile && protocolProfile.apiProtocol !== "openai-responses") throw new AgentRuntimeError("INVALID_PROTOCOL_PROFILE", "Responses profile 不匹配");
-        return createOpenAiResponsesSampler({ routeId: input.providerConfig.provider, baseUrl: input.providerConfig.baseUrl, apiKey: input.credential?.apiKey, timeoutMs: input.providerConfig.timeoutMs, maxOutputTokens: input.providerConfig.maxOutputTokens, sampleOptions: input.providerConfig.sampleOptions ?? input.sampleOptions ?? { model: input.ref.modelId }, protocolProfile, compatibilityPreset: input.providerConfig.compatibilityPreset });
+        return createOpenAiResponsesSampler({ routeId: input.providerConfig.provider, baseUrl: input.providerConfig.baseUrl, apiKey: input.credential?.apiKey, timeoutMs: input.providerConfig.timeoutMs, maxOutputTokens: input.providerConfig.maxOutputTokens, sampleOptions: input.providerConfig.sampleOptions ?? input.sampleOptions ?? { model: input.ref.modelId }, protocolProfile, compatibilityPreset: input.providerConfig.compatibilityPreset, fetch });
       },
     },
     {
@@ -90,6 +91,7 @@ function createBaselineProtocolAdapters(): ProviderProtocolAdapter[] {
           apiKey: input.credential?.apiKey,
           authMode: input.providerConfig.credentialRef?.key === "USER_SETTINGS_ANTHROPIC_AUTH_TOKEN" ? "bearer" : "api_key",
           timeoutMs: input.providerConfig.timeoutMs,
+          fetch,
           sampleOptions: input.providerConfig.sampleOptions ?? resolveFirstPartyModelSampleOptions(input.ref, input.reasoningProfile).sampleOptions,
           // 只采信受信能力目录的逐模型声明；未登记模型按 none 处理，绝不因“兼容 Anthropic”推断支持。
           promptCacheMode: getModelCapabilityForRef(input.ref)?.promptCacheMode ?? "none",
@@ -107,6 +109,7 @@ function createBaselineProtocolAdapters(): ProviderProtocolAdapter[] {
           baseUrl: input.providerConfig.baseUrl,
           apiKey: input.credential?.apiKey,
           timeoutMs: input.providerConfig.timeoutMs,
+          fetch,
           sampleOptions: input.providerConfig.sampleOptions ?? input.sampleOptions ?? resolveModelSampleOptions(input.ref, input.reasoningProfile),
           protocolProfile,
           compatibilityPreset: input.providerConfig.compatibilityPreset,

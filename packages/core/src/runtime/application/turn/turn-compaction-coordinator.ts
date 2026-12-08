@@ -10,7 +10,8 @@ import { compactMessages } from "../../../internal/kernel/compact";
 import { createDefaultModelSampler } from "../../../internal/kernel/model-sampler";
 import type { ModelSampler } from "../../../internal/kernel/model-sampler";
 import { calculateContextBudget, projectContextUsage, projectPublicContextUsage, type ContextUsageView } from "../../../internal/kernel/context-budget";
-import type { AgentMessage } from "../../../internal/types/agent-message";
+import { isDeepStrictEqual } from "node:util";
+import { scanAgentToolPairing, type AgentMessage } from "../../../internal/types/agent-message";
 import type { ContextCompactionManager } from "../../../internal/kernel/run-context";
 import type { FrozenRunConfig, Turn } from "../../domain";
 import type { RuntimePorts } from "../../ports";
@@ -168,6 +169,15 @@ export function createTurnCompactionCoordinator(
     if (!input.messages && (!checkpoint || checkpoint.turnId !== input.turnId)) {
       throw new RuntimeError("CHECKPOINT_NOT_FOUND", `Session ${input.sessionId} 没有可压缩的 Turn ${input.turnId}`);
     }
+    // 手停保留待恢复的调用。只在配对扫描和原检查点一致时提示继续，损坏记录仍走严格校验。
+    if (input.trigger === "manual" && checkpoint?.status === "interrupted" && (checkpoint.pendingCalls?.length || checkpoint.pendingUserQuestion)) {
+      const { pendingCallIds } = scanAgentToolPairing(checkpoint.messages);
+      const pending = checkpoint.pendingCalls ?? [];
+      if (pendingCallIds.length && (pendingCallIds.length === pending.length && pendingCallIds.every(function same(id, i) { return id === pending[i].id; })
+        || pendingCallIds.length === 1 && pendingCallIds[0] === checkpoint.pendingUserQuestion?.callId)) {
+        throw new RuntimeError("INTERACTIVE_TOOL_CONFLICT", "本轮仍有待恢复的工具调用，请先继续原回合，完成后再压缩。");
+      }
+    }
     const policy = turn?.frozenRunConfig.compactPolicy ?? defaultRunConfig.compactPolicy ?? DEFAULT_COMPACT_POLICY;
     const sampler = input.sampler ?? (turn
       ? runtimeConfigResolver.buildCompactionSampler(
@@ -197,20 +207,31 @@ export function createTurnCompactionCoordinator(
       return { ...result, contextUsage: projectPublicContextUsage(checkpoint?.contextUsage) };
     }
     if (checkpoint) {
-      // 手动 compact 的新投影替换旧消息边界；旧 usage anchor 与 usage 快照不再可信，以 estimated 降级投影替代。
-      const { usageAnchor: _droppedUsageAnchor, contextUsage: _droppedContextUsage, ...checkpointWithoutUsageSnapshot } = checkpoint;
-      const usage = buildEstimatedUsageAfterCompact(turn, result.messages);
-      await ports.checkpointStore.save(input.sessionId, { ...checkpointWithoutUsageSnapshot, messages: result.messages, ...(usage ? { contextUsage: usage } : {}) });
-      // 变更沿共享 event recorder 持久化，与 Execution Coordinator 保持同一脱敏与 seq 边界，不在 Route 伪造 Runtime 事件。
-      const session = await ports.sessionStore.get(input.sessionId);
-      await eventRecorder.record({
-        seq: await eventRecorder.nextSeq(input.sessionId, input.turnId),
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        isDurable: session?.persistenceMode !== "ephemeral",
-        event: { type: "context_usage_updated", turnId: input.turnId, usage: usage ?? null },
-      });
-      return { ...result, contextUsage: projectPublicContextUsage(usage) };
+      // 采样可能耗时。提交时短暂取得同一执行租约并复查原投影，避免覆盖其他宿主刚写的检查点。
+      const lease = input.trigger === "manual" ? await leaseCoordinator.acquire(input.sessionId, input.turnId) : undefined;
+      try {
+        if (lease) {
+          const latest = await ports.checkpointStore.getLatest(input.sessionId);
+          if (!isDeepStrictEqual(latest, checkpoint)) throw new RuntimeError("TURN_ALREADY_RUNNING", "压缩期间会话上下文已改变");
+          input.signal?.throwIfAborted();
+        }
+        // 手动 compact 的新投影替换旧消息边界；旧 usage anchor 与 usage 快照不再可信，以 estimated 降级投影替代。
+        const { usageAnchor: _droppedUsageAnchor, contextUsage: _droppedContextUsage, ...checkpointWithoutUsageSnapshot } = checkpoint;
+        const usage = buildEstimatedUsageAfterCompact(turn, result.messages);
+        await ports.checkpointStore.save(input.sessionId, { ...checkpointWithoutUsageSnapshot, messages: result.messages, ...(usage ? { contextUsage: usage } : {}) });
+        // 变更沿共享 event recorder 持久化，与 Execution Coordinator 保持同一脱敏与 seq 边界，不在 Route 伪造 Runtime 事件。
+        const session = await ports.sessionStore.get(input.sessionId);
+        await eventRecorder.record({
+          seq: await eventRecorder.nextSeq(input.sessionId, input.turnId),
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          isDurable: session?.persistenceMode !== "ephemeral",
+          event: { type: "context_usage_updated", turnId: input.turnId, ...(input.trigger==="manual"?{manualCompacted:true as const,manualCompactTokens:{before:result.preTokens,after:result.postTokens}}:{}), usage: usage ?? null },
+        });
+        return { ...result, contextUsage: projectPublicContextUsage(usage) };
+      } finally {
+        if (lease) await leaseCoordinator.release(input.sessionId, lease);
+      }
     }
     // 宿主传入完整消息列表的迁移调用：无 durable checkpoint 可切换投影，只返回结果。
     return { ...result, contextUsage: null };

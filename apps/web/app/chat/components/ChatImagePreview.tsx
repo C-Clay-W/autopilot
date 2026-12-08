@@ -5,6 +5,8 @@ import Image from "next/image";
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
 interface ChatImagePreviewProps {
+  /** Work 会话图片由浏览器直接向所属会话申请原图。 */
+  sessionAttachment?: boolean;
   selectedImage: { url: string; alt: string } | null;
   setSelectedImage: Dispatch<SetStateAction<{ url: string; alt: string } | null>>;
   onPrevious?: () => void;
@@ -13,7 +15,7 @@ interface ChatImagePreviewProps {
 }
 
 /** 渲染图片预览弹层；无选中图片时不输出任何 DOM。 */
-export default function ChatImagePreview({ selectedImage, setSelectedImage, onPrevious, onNext, position }: ChatImagePreviewProps) {
+export default function ChatImagePreview({ selectedImage, setSelectedImage, onPrevious, onNext, position, sessionAttachment }: ChatImagePreviewProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const isOpen = Boolean(selectedImage);
   useEffect(function managePreviewDialog() {
@@ -70,7 +72,7 @@ export default function ChatImagePreview({ selectedImage, setSelectedImage, onPr
             ×
           </button>
         </div>
-        <Image src={selectedImage.url} alt={selectedImage.alt} width={1200} height={900} className="max-h-[75vh] max-w-full object-contain" />
+        <Image unoptimized={sessionAttachment} src={selectedImage.url} alt={selectedImage.alt} width={1200} height={900} className="max-h-[75vh] max-w-full object-contain" />
         {onPrevious && onNext && <div className="mt-3 flex justify-center gap-2">
           <button type="button" onClick={onPrevious} aria-label="上一张图片" className="border-2 border-ink px-3 py-1 hover:bg-ink hover:text-ink-on-dark">←</button>
           <button type="button" onClick={onNext} aria-label="下一张图片" className="border-2 border-ink px-3 py-1 hover:bg-ink hover:text-ink-on-dark">→</button>

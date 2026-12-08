@@ -22,7 +22,7 @@ function Text({ element }: InteractiveUiProps) {
 function Metric({ element }: InteractiveUiProps) {
   const { label, value, unit, tone } = element.props;
   if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) >= 1e15) return <UiNodeFallback />;
-  return <dl className="min-w-0 border-l-2 border-accent pl-3"><dt className="text-xs text-muted">{String(label)}</dt><dd className={`mt-1 break-words text-xl font-semibold tabular-nums ${tones[String(tone ?? "ink")]}`}>{new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value)}{unit && <span className="ml-1 text-xs font-normal">{String(unit)}</span>}</dd></dl>;
+  return <dl className="min-w-0 border-l-2 border-accent pl-3"><dt className="text-xs text-muted">{String(label)}</dt><dd className={`mt-1 break-words text-xl font-semibold tabular-nums ${tones[String(tone ?? "ink")]}`}>{new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value)}{Boolean(unit) && <span className="ml-1 text-xs font-normal">{String(unit)}</span>}</dd></dl>;
 }
 
 /** Tabs 以数组索引对应 panels，方向键和 Home/End 在当前 tablist 内移动。 */

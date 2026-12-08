@@ -45,9 +45,9 @@ export function createNodeInputInbox(options: NodeStoreOptions): InputInbox {
   }
 
   /** 按 steer 优先、同类 FIFO 选择一条 pending 输入。 */
-  function selectNext(inputs: InboxInput[]): InboxInput | undefined {
+  function selectNext(inputs: InboxInput[], queueOnly=false): InboxInput | undefined {
     const pending = inputs.filter((candidate) => candidate.status === "pending");
-    return pending.find((candidate) => candidate.delivery === "steer") ?? pending.find((candidate) => candidate.delivery === "queue");
+    return pending.find((candidate) => !queueOnly && candidate.delivery === "steer") ?? pending.find((candidate) => candidate.delivery === "queue");
   }
 
   return {
@@ -72,6 +72,7 @@ export function createNodeInputInbox(options: NodeStoreOptions): InputInbox {
           content: input.content,
           clientMessageId: input.clientMessageId,
           attachments: input.attachments ?? [],
+          ...(input.displayContent===undefined?{}:{displayContent:input.displayContent,fileMentions:input.fileMentions}),
           selectedSkills: input.selectedSkills ?? [],
           origin: input.origin,
           createdAt: new Date().toISOString(),
@@ -86,7 +87,7 @@ export function createNodeInputInbox(options: NodeStoreOptions): InputInbox {
       ensureDir();
       return withFileLock(filePath(input.sessionId), () => {
         const inputs = readInbox(input.sessionId);
-        const next = selectNext(inputs);
+        const next = selectNext(inputs,(input as ClaimNextInboxInput & {queueOnly?:boolean}).queueOnly);
         if (!next) return null;
         next.status = "claimed";
         writeInbox(input.sessionId, inputs);

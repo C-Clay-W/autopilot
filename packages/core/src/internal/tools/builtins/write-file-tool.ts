@@ -118,7 +118,7 @@ export function createWriteFileTool(): AgentToolDefinition<z.infer<typeof writeF
         const next = Buffer.from(input.content, "utf8");
         if (target.exists) {
           await assertRegularFile(target.absolutePath);
-          if (!input.expectedSha256) throw createToolError(TOOL_ERROR_CODES.FILE_STALE, "覆写已有文件必须提供 read_file 返回的 expectedSha256");
+          if (!input.expectedSha256) throw createToolError(TOOL_ERROR_CODES.FILE_STALE, `先完整读取 ${input.path}，将 read_file 返回的 sha256 作为 expectedSha256；局部改动请读取目标范围后使用 edit_file`);
           const current = await readFile(target.absolutePath);
           if (sha256(current) !== input.expectedSha256) throw createToolError(TOOL_ERROR_CODES.FILE_STALE, "文件已变化，请重新读取后再覆写");
           await applyWithMutation(context, { path: mutationPath, operation: "overwrite", before: current, after: next, targetPath: target.absolutePath }, async function replaceExisting() { await atomicWrite(target.absolutePath, input.content); });
@@ -134,7 +134,7 @@ export function createWriteFileTool(): AgentToolDefinition<z.infer<typeof writeF
         await applyWithMutation(context, { path: mutationPath, operation: "create", before: null, after: next, targetPath: target.absolutePath }, async function createNewFile() { await atomicWrite(target.absolutePath, input.content); });
         const created = await stat(target.absolutePath);
         context.fileReadStates?.set(getReadStateKey(target), { sha256: sha256(next), mtimeMs: created.mtimeMs, observedRanges: [{ startLine: 1, endLine: input.content.split("\n").length }] });
-        return { path: target.isExternal ? target.canonicalTarget : target.relativePath!, diskVerified: true, changeType: "create", bytes: next.byteLength, sha256: sha256(next) };
+        return { path: target.isExternal ? target.canonicalTarget : target.relativePath!, diskVerified: true, changeType: "create", addedLines: (input.content.match(/\n/g)?.length ?? 0) + Number(input.content.length > 0 && !input.content.endsWith("\n")), bytes: next.byteLength, sha256: sha256(next) };
       };
       if (!context.fileMutations || !context.workspaceRoot) return executeLocked();
       return context.fileMutations.store.withWorkspaceLock(context.workspaceRoot, executeLocked, [lockedTarget.canonicalTarget]);
@@ -142,3 +142,4 @@ export function createWriteFileTool(): AgentToolDefinition<z.infer<typeof writeF
     serializeOutput(output) { return output; },
   };
 }
+

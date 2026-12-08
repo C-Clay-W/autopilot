@@ -1,0 +1,233 @@
+{
+  "schemaVersion": 1,
+  "packageName": "@autopilot-agent/desktop-work-plugin",
+  "channel": "npm",
+  "registry": "bundled:",
+  "releases": [
+    {
+      "version": "0.5.0",
+      "desktopVersions": [
+        "0.5.0"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-7TrqazJ8ZwMY2BAzF7K+cFhRWwH1eCR5hTmKFaIim/snbpgbEnQsVvwcxupeHwZR2B6Ag+laa1dx6/9071raYg==",
+      "filesSha256": "c30ab62e1ab80c283a11b2621b64ccd52137a6e0098dbd9fcfabb0725736b247"
+    },
+    {
+      "version": "0.3.0-s7.36",
+      "desktopVersions": [
+        "0.4.0-test.24"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-4xNv7CQsicW9E8HKCLsDOFil8wSpAGsYiG6ewY/B74L55qISOuWRy+6NGrV7g+x7zFU/W/9tUjUwbZTuVeF1Vg==",
+      "filesSha256": "4fbbc9bc7ea7fa7abeb1b5fdad7c27c996e1707b7e81daa2e28f1423ba716070"
+    },
+    {
+      "version": "0.3.0-s7.35",
+      "desktopVersions": [
+        "0.4.0-test.23"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-z/wKgSq2Det6LfcF0i0AwtgkRsWgqwlyr2MePxOJnwdBCE+vkHrDwK78s7t7NOb0Y42adZ58V5oL9NIVQ8PwOA==",
+      "filesSha256": "e8db786f3dabde8f1555ab526301d2cf055b60a01dca1048cdf7db4d7b584d0b"
+    },
+    {
+      "version": "0.3.0-s7.34",
+      "desktopVersions": [
+        "0.4.0-test.22"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-OHpArxtH9aYDHKY3VfgYgm4B5QagBWoBARYrrXTaFbQqECvJH53aLrypUYv5gsawv5wbB7G+gdSvMnyJMvsYMQ==",
+      "filesSha256": "a570f4bb47e214b87f9d9e16b371ce4964d531a57faaa4ab36fc563fdab9452c"
+    },
+    {
+      "version": "0.3.0-s7.33",
+      "desktopVersions": [
+        "0.4.0-test.21"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-zfCCQz2Nb5+EHrE9O3/7zAY2HvvOMqAyCV8/OrXVlmE2uI1SK1gcfpqdehHMaG0ZZUdTZa2/ZsNxKTETpznjAg==",
+      "filesSha256": "6a212efc436105ecf20078f59192af3b4dcf663ba669909847f70ba1b40c2c22"
+    },
+    {
+      "version": "0.3.0-s7.32",
+      "desktopVersions": [
+        "0.4.0-test.20"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-OoweIdIY7lw2Vh2069Ur0/b64+AkaWlD11xqZ+9U6q561ZVk+uMOXLwZ6XdRKHGlaE9oY7HRZo6l4/nck3bWMg==",
+      "filesSha256": "89d66e4c81201e2976b3c75683aa786092ed508dd02d70f01cf364036bbc560a"
+    },
+    {
+      "version": "0.3.0-s7.31",
+      "desktopVersions": [
+        "0.4.0-test.19"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-Dr8RchgAIP1Vg9DYJ5+Xe//WU4NgKUMGyRzm60ds/ZeIBkeEOoJVCH8qYwbN5ewxCBIgNxGK1ADeDEIZkKxrzQ==",
+      "filesSha256": "79a490f30940e8ede071cd197c3e710dc4ebc1e051f99d1446d50636ce0fb06d"
+    },
+    {
+      "version": "0.3.0-s7.30",
+      "desktopVersions": [
+        "0.4.0-test.18"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-Uic18dZZnIHUzHTwlZCna3ybhemcE0S6HhWjup+jGO1IjiIuCw7Uu9vPdVgCRlOK3MbcHww1hTxDryjANHW4gQ==",
+      "filesSha256": "cca27a06b14d47b248012c8152085789e90961ce57bda620a163bed5df3db816"
+    },
+    {
+      "version": "0.3.0-s7.29",
+      "desktopVersions": [
+        "0.4.0-test.17"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-ZSjSEuI//Ig6YNppKXwYf/qcyP1Myu+7w8NCH9ENdWSwOklifgs8mNxfKA/aM8wTKln+DAxH/9MeXLVC4mdoWA==",
+      "filesSha256": "fb05ee7b664e40ab9d61d16aa3f6d368a96a5eec389ea1304a6a90ed790f63f8"
+    },
+    {
+      "version": "0.3.0-s7.28",
+      "desktopVersions": [
+        "0.4.0-test.16"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-XYYSI0WBRl10gZoEUeJIKP0PuDpZtsyb23CdoAKyPo48cWkIroKqmbjtLLkcb85vFCLGiw6MDvR9JthJSm9GEA==",
+      "filesSha256": "eb3cc3f7f71f9895062bbfe79f3ef3b9e8f99e19d61c47887e826f0418b3a008"
+    },
+    {
+      "version": "0.3.0-s7.27",
+      "desktopVersions": [
+        "0.4.0-test.15"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-w3XgcCvXNjHUbyUYUxBc5TmYIBn5+jfvt/y0Opx/HKv7Ec+gO/hbF6LdGwwmwSyMB06uw3k2BGBj0PKtB53MBg==",
+      "filesSha256": "0d8a97f1704d0b2f84bfcf74fab04df70217e0ed7804186f51cb6f212a9e0195"
+    },
+    {
+      "version": "0.3.0-s7.26",
+      "desktopVersions": [
+        "0.4.0-test.14"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-VmQx/RBDgdBX3EUHGCvViuk6TN7MZhYxywcDHIAYKla+lkIlQ0fq/V0ETCkH319Uul05h1g/1vOFMp3VweMh2w==",
+      "filesSha256": "6f62adeb71361489ac8570bb32a2766da14e42e2b977093717012381b16197bb"
+    },
+    {
+      "version": "0.3.0-s7.25",
+      "desktopVersions": [
+        "0.4.0-test.13"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-WGEdIU9BZLrNtXGmSJrMTy3XDIij09k29BfxqDTieuCELl3mpGeLw1Bipn8PkRIVyCreYVaXHkJHho6d0D1+XA==",
+      "filesSha256": "3454561288c9f5d9f2383726edb2dc9e2a62fcbd695544536b9cf9cce93f1259"
+    },
+    {
+      "version": "0.3.0-s7.23",
+      "desktopVersions": [
+        "0.4.0-test.12"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-ftVUAxBljNgS7v4LZ9//LnNDxVHBtbV3o79TcYU2RIZCA5d3C6H5nrdAOW9R9aKDnaz/rxKX646KsGZRk9d8Jw==",
+      "filesSha256": "ca9329149a60931111e16bbd4e4014dc0e44cd67956780027bb969b24bc0c3e8"
+    },
+    {
+      "version": "0.3.0-s7.22",
+      "desktopVersions": [
+        "0.4.0-test.11"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-3dbIEQezlC+E5SSA/k6NxyxBP42DG7V9RwglAg9bvXhNtRsAJI/TWT0tbAo91WMrwq16V/F+enFsDimwH1E2LQ==",
+      "filesSha256": "02190700fb5c7a2551438b07a9f2da49acca276a747ea3cfe6df402f166cf393"
+    },
+    {
+      "version": "0.3.0-s7.21",
+      "desktopVersions": [
+        "0.4.0-test.10"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-K8SNzfs9+8xopTmZA8a2xXMFaMQjMdbFf93d10bb7nkgMfEC1jAZcMHziOKUEb6Dc1Z7DqVl+sgWFgO+xEnzvQ==",
+      "filesSha256": "73d28723c51581762d927ee1df6f00e2b90f9228682e3330670005ba8794e72e"
+    },
+    {
+      "version": "0.3.0-s7.20",
+      "desktopVersions": [
+        "0.4.0-test.9"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-AYLy7xjIAxleO+WpwcDjFSSb3Ba8pi9F2/IG20Ou8y6tEnJvPyKH5Z8dO9Pw3Q04EZ0wIG/lzA6ECLWKrT5aNQ==",
+      "filesSha256": "84c22fa4cf70681e4b8837e63bffc974fdf1cfc3365083f297e0646299663d9b"
+    },
+    {
+      "version": "0.3.0-s7.17",
+      "desktopVersions": [
+        "0.4.0-test.8"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-iKHMBx2KEymFE0sLaXhQxCAa39pym2JHiMt8XW/hCt8Qomdkx/OXoT819bnf/Sj7PyujHFpNkNS6AGdCkfypiA==",
+      "filesSha256": "1825552b67d8441fc0a4eb1239137a05448efa003d4d5a92f3d4a6ae920afc44"
+    },
+    {
+      "version": "0.3.0-s7.16",
+      "desktopVersions": [
+        "0.4.0-test.7"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-JAitG0kblHt0c+RG70xF5rtSDw/Dt8M8QoU3jxTg9Pb2mr5xj7fSUbTogOAWt2CkxsNIADiJqLlX0X5Lp313GQ==",
+      "filesSha256": "1022bf38cd76da6f78343e4d44e5c25fa891772413efba5df5b6ab105a002931"
+    },
+    {
+      "version": "0.3.0-s7.15",
+      "desktopVersions": [
+        "0.4.0-test.6"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-mFtTilXmKyzsB8mbu6qV0jftyU8XTY7nyW8XQpCdQpa9uwprl6JshlzyGXtQoe95ATzWTCPUih06L4sVRJQEPQ==",
+      "filesSha256": "e16a270861e88f23c3b3407262b432191af7e968e22c8c552ea5c01f95183eef"
+    },
+    {
+      "version": "0.3.0-s7.14",
+      "desktopVersions": [
+        "0.4.0-test.5"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-EpwYkwyVI53pEYlLNcvSvgsYK3UGPaj6dwhQyQvC1ZERjPoXXlSsr4Vf6uRwgxhnABGV85UVRu0JcaOP7zzahg==",
+      "filesSha256": "61be4f8856555220879eca3a8e5c17d195fbe4aff1e6085488324d08af3d4f41"
+    },
+    {
+      "version": "0.3.0-s7.13",
+      "desktopVersions": [
+        "0.4.0-test.4"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-8zE4Y4l/VjUAgucmeVLUe0xYH1XE6NN1l86/0rzWCyHFCMKQ2ket11rA67lGf+Rz8SJx709VrszXV965lptDAg==",
+      "filesSha256": "1667b3e597b37eff7c5ee7ac77cefe63a0fdf0234de4c485afd7c64485316b54"
+    },
+    {
+      "version": "0.3.0-s7.12",
+      "desktopVersions": [
+        "0.4.0-test.3"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-Mz41jVZh1M6RNr/IXhqNVfVpgu4XLT5Mm9TAF93Y131UUCW5oruGpbn4q4qyzXCTOmNnro+OoAPUDB3I8R34sg==",
+      "filesSha256": "10c29fc8ab28596398c1bd16cde2a0fb7d61f7373c16390484c626dd2c424740"
+    },
+    {
+      "version": "0.3.0-s7.11",
+      "desktopVersions": [
+        "0.4.0-test.2"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-OyJEU8FwvpynG614XYBQIo++qFdA+i0fxdm5ydQmoqj2GjgfB+UlK8/rdxDt6+wfgjYnPVFONAZm3VyAiuhMgw==",
+      "filesSha256": "e09855442499c32b1c9d163d4b59f3a2a508c489a22abb1504cf744e5220656c"
+    },
+    {
+      "version": "0.3.0-s7.10",
+      "desktopVersions": [
+        "0.4.0-test.1"
+      ],
+      "hostApiVersion": 1,
+      "integrity": "sha512-KPskT7pGbHeC+6Sm14aGdoPIY+BfWQvHtD8c4ONZ2BzkxAsW9g4sSeYBHJ9wp3JSJgFBoTzEhvIxX3HwyCFkHQ==",
+      "filesSha256": "9d6dcabd37236cf646ee1c85f7b061aa36fc93d9ef135c9756080831a84976af"
+    }
+  ]
+}

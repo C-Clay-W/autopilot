@@ -139,7 +139,7 @@ it("观察loading不阻止有效审批，双击只提交一次精确原请求", 
 it("停止HTTP失败后精确终态确认清旧红字并保留同Turn恢复", async function cancellationConfirmedAfterError() {
   const h = recovery();
   h.options.loadHistory = vi.fn(async function confirmedHistory() { h.messages.set([{ id: "assistant", role: "assistant", turnId: "T", content: "", canContinue: true, recoveryError: "旧提示" }]); return true; });
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ error: "pending" }, { status: 409 })).mockResolvedValueOnce(Response.json({ turnId: "T", cancellation: "confirmed", status: "interrupted" })));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ error: "pending" }, { status: 409 })).mockResolvedValueOnce(Response.json({ turnId: "T", cancellation: "confirmed", status: "interrupted",canContinue:true })));
   const hook = mount(useTurnRecoveryActions, h.options);
   try {
     await hook.current.cancelCurrentTurn();
@@ -148,6 +148,19 @@ it("停止HTTP失败后精确终态确认清旧红字并保留同Turn恢复", as
     expect(h.options.clearActiveTurn).toHaveBeenCalled();
     expect(h.options.cancelInFlightRef.current).toBeNull();
   } finally { hook.unmount(); }
+});
+
+it.each([true,false])("R2 手停原页在历史补读失败时按确切资格恢复（%s）",async function stoppedWithoutReload(canContinue){
+  const h=recovery();
+  h.options.loadHistory=vi.fn().mockResolvedValue(false);
+  h.messages.set([{id:"assistant",role:"assistant",turnId:"T",content:"",optimistic:true},{id:"other",role:"assistant",turnId:"other",content:""}]);
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json({ok:true})).mockResolvedValueOnce(Response.json({turnId:"T",status:"interrupted",cancellation:"confirmed",canContinue})));
+  const hook=mount(useTurnRecoveryActions,h.options);
+  try{
+    await hook.current.cancelCurrentTurn();
+    expect(h.messages.value[0]).toMatchObject({stopState:"stopped",canContinue});
+    expect(h.messages.value[1].canContinue).toBeUndefined();
+  }finally{hook.unmount();}
 });
 
 it("一次复查pending后继续确认，迟到的其他Turn不能确认本次停止", async function boundedCancellationRecheck() {

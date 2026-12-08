@@ -12,6 +12,7 @@ import { createWebWorkspaceHost, WebWorkspaceHostError, type WebWorkspaceHost } 
 const WORKSPACE_HOST_ERROR_CODES = [
   "DIRECTORY_PICKER_UNAVAILABLE",
   "DIRECTORY_PICKER_BUSY",
+  "WORK_STOP_PENDING",
   "DIRECTORY_SELECTION_EXPIRED",
   "DIRECTORY_INVALID",
   "WORKSPACE_NOT_FOUND",
@@ -24,6 +25,7 @@ type WorkspaceHostErrorCode = (typeof WORKSPACE_HOST_ERROR_CODES)[number];
 /** 将允许公开的 Host 错误码映射为固定文案，避免透传底层异常内容。 */
 const WORKSPACE_HOST_ERROR_MESSAGES: Record<WorkspaceHostErrorCode, string> = {
   DIRECTORY_PICKER_UNAVAILABLE: "无法打开本机目录选择器",
+  WORK_STOP_PENDING:"项目收尾尚未确认，请稍后重试",
   DIRECTORY_PICKER_BUSY: "目录选择正在进行",
   DIRECTORY_SELECTION_EXPIRED: "目录选择已过期，请重新选择",
   DIRECTORY_INVALID: "所选目录不可用",
@@ -73,7 +75,7 @@ export function toWorkspaceErrorResponse(error: unknown): Response {
   if (hostErrorCode) {
     const status = hostErrorCode === "WORKSPACE_NOT_TRUSTED" ? 403
       : hostErrorCode === "WORKSPACE_NOT_FOUND" ? 404
-        : hostErrorCode === "DIRECTORY_PICKER_BUSY" || hostErrorCode === "DIRECTORY_PICKER_UNAVAILABLE" ? 409
+        : hostErrorCode === "WORK_STOP_PENDING" || hostErrorCode === "DIRECTORY_PICKER_BUSY" || hostErrorCode === "DIRECTORY_PICKER_UNAVAILABLE" ? 409
           : hostErrorCode === "DIRECTORY_SELECTION_EXPIRED" || hostErrorCode === "TRUST_CHALLENGE_EXPIRED" ? 409
             : 400;
     return NextResponse.json({ error: WORKSPACE_HOST_ERROR_MESSAGES[hostErrorCode], code: hostErrorCode }, { status });

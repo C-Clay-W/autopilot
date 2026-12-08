@@ -1,6 +1,6 @@
 {
   "name": "@autopilot-agent/adapters",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -35,16 +35,18 @@
   "scripts": {
     "prepack": "npm run build && node ../../scripts/check-npm-pack.mjs packages/adapters",
     "build": "node scripts/build-adapters.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "lint": "eslint src test --ext .ts",
     "test": "vitest run --config vitest.config.ts",
     "test:watch": "vitest --config vitest.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.78",
-    "@autopilot-agent/core": "0.4.0",
+    "@autopilot-agent/core": "0.5.0",
     "js-yaml": "4.3.0",
-    "linkedom": "0.18.12"
+    "linkedom": "0.18.12",
+    "socks": "2.8.7",
+    "undici": "6.29.1"
   },
   "devDependencies": {
     "@types/node": "^20",

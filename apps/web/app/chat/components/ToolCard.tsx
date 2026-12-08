@@ -6,10 +6,17 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getPresentationCopy, isSandboxUnavailableErrorCode, type ToolCallItem } from "@autopilot-agent/presentation";
 import ToolDetail from "./ToolDetail";
+import { UNKNOWN_WORK_FILE_FAILURE, workFileFailureReason } from "../web-observation-groups";
 
 interface ToolCardProps {
   tool: ToolCallItem;
   content?: string;
+  /** 宿主桥已收窄的展示说明，沿用卡片原有展开区。 */
+  detailLines?: string[];
+  autoRevealDiff?: boolean;
+  initiallyExpanded?: boolean;
+  expandedOverride?: boolean;
+  onExpandedChange?(expanded:boolean):void;
   /** 当前过程摘要关联的工具名，用于只在 UI 展示副本中合并重复名称。 */
   toolNames?: string[];
 }
@@ -80,6 +87,9 @@ function formatDiffStats(statistics: { added: number; removed: number } | undefi
 
 /** 将阶段总结、受控目标和安全结果摘要合并为一条可扫描的过程说明。 */
 function getToolDisplayText(tool: ToolCallItem, content: string | undefined, toolNames: string[]): string {
+  if (tool.state === "failed" && tool.errorCode === "FILE_NOT_READ") {
+    return [tool.target, workFileFailureReason(tool) ?? UNKNOWN_WORK_FILE_FAILURE].filter(Boolean).join(" · ");
+  }
   const primary = content || tool.resultSummary || tool.target || getPresentationCopy(tool.titleKey);
   const combined = !content || !tool.target || content === tool.target ? primary : `${content} · ${tool.target}`;
   return collapseRepeatedToolNames(combined, toolNames) ?? combined;
@@ -148,15 +158,15 @@ export function getDiffLineClass(line: string): string {
 
 /** 渲染 Core 已脱敏并截断的 edit_file diff，保持长行可横向查看。 */
 function ToolDiff({ tool }: ToolCardProps) {
-  const text = tool.diff?.text;
-  if (!text) return null;
-  const diffStats = getDiffStats(tool.diff);
-  const fileStatistics = tool.diff.files ? `${tool.diff.files} 个文件` : undefined;
+  const diff = tool.diff;
+  if (!diff?.text) return null;
+  const diffStats = getDiffStats(diff);
+  const fileStatistics = diff.files ? `${diff.files} 个文件` : undefined;
 
   return (
     <div className="mt-1 max-h-80 overflow-auto border border-ink bg-bg p-2">
-      <p className="mb-1 text-[10px] text-muted">{fileStatistics}{fileStatistics && diffStats ? " · " : null}{diffStats ? <DiffStatsLabel statistics={diffStats} /> : null}{tool.diff?.truncated ? `${fileStatistics || diffStats ? " · " : ""}已截断` : ""}</p>
-      <pre className="overflow-x-auto text-[11px] leading-5"><code>{text.split("\n").map(function renderDiffLine(line, index) {
+      <p className="mb-1 text-[10px] text-muted">{fileStatistics}{fileStatistics && diffStats ? " · " : null}{diffStats ? <DiffStatsLabel statistics={diffStats} /> : null}{diff.truncated ? `${fileStatistics || diffStats ? " · " : ""}已截断` : ""}</p>
+      <pre className="overflow-x-auto text-[11px] leading-5"><code>{diff.text.split("\n").map(function renderDiffLine(line, index) {
         return <span key={`${index}-${line}`} className={getDiffLineClass(line)}>{line || " "}</span>;
       })}</code></pre>
     </div>
@@ -164,13 +174,15 @@ function ToolDiff({ tool }: ToolCardProps) {
 }
 
 /** 渲染单次 Agent 工具调用的 Harness 式单行 disclosure，不展示重复工具标签。 */
-export default function ToolCard({ tool, content, toolNames: providedToolNames }: ToolCardProps) {
+export default function ToolCard({ tool, content, detailLines, autoRevealDiff = true, initiallyExpanded = false, expandedOverride, onExpandedChange, toolNames: providedToolNames }: ToolCardProps) {
   const isRunning = tool.state === "running";
-  const [expanded, setExpanded] = useState(Boolean(tool.diff?.text));
+  const [localExpanded, setExpanded] = useState(initiallyExpanded || (autoRevealDiff && Boolean(tool.diff?.text)));
+  const expanded = expandedOverride ?? localExpanded;
   const contentId = `tool-body-${tool.callId}`;
   const toolNames = providedToolNames?.length ? [...new Set(providedToolNames)].filter(Boolean) : [tool.toolName];
   // 编辑 diff 与工具专用明细共用同一个局部展开状态；没有安全结果体时不显示虚假展开入口。
-  const canExpand = Boolean(tool.detail || tool.diff?.text || tool.observation?.lines.length);
+  const lines=detailLines ?? tool.observation?.lines;
+  const canExpand = Boolean(tool.detail || tool.diff?.text || lines?.length);
   const diffStats = getDiffStats(tool.diff);
   const displayText = getToolDisplayText(tool, content, toolNames);
   const diffStatsText = formatDiffStats(diffStats);
@@ -180,18 +192,19 @@ export default function ToolCard({ tool, content, toolNames: providedToolNames }
 
   /** 工具完成后首次收到安全 Diff 时默认展开，避免用户错过实际文件修改。 */
   useEffect(function revealFinishedDiff() {
-    if (!tool.diff?.text) return;
+    if (!autoRevealDiff || !tool.diff?.text) return;
     const timer = window.setTimeout(function revealDiffAfterCommit() {
       setExpanded(true);
     }, 0);
     return function clearRevealTimer() {
       window.clearTimeout(timer);
     };
-  }, [tool.diff?.text]);
+  }, [autoRevealDiff, tool.diff?.text]);
 
   /** 切换编辑 Diff 与工具明细的局部视图，不改变共享事件状态。 */
   function toggleExpanded(): void {
-    setExpanded(!expanded);
+    if(onExpandedChange) onExpandedChange(!expanded);
+    else setExpanded(!expanded);
   }
 
   return (
@@ -208,7 +221,7 @@ export default function ToolCard({ tool, content, toolNames: providedToolNames }
         <div id={contentId} className="ml-6">
           <ToolDiff tool={tool} />
           <ToolDetail detail={tool.detail} />
-          {tool.observation?.lines.map(function observed(line, index) { return <p key={index} className="whitespace-pre-wrap break-words py-1 text-muted">{line}</p>; })}
+          {lines?.map(function observed(line, index) { return <p key={index} className="whitespace-pre-wrap break-words py-1 text-muted">{line}</p>; })}
         </div>
       )}
       {tool.executionMode === "unisolated" && <p className="ml-6 mt-0.5 text-[10px] text-error">未隔离执行：本次命令未经沙箱隔离，由宿主直接运行</p>}

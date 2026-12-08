@@ -5,16 +5,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { assignmentInput } from "../src/orchestration-admission";
-import { applyControllerDecision, saveControllerDecision, type DecisionAction } from "../src/orchestration-decisions";
-import { OrchestrationHost } from "../src/orchestration-host";
-import { collectOrchestrationIntents } from "../src/orchestration-intents";
-import { OrchestrationService, orchestrationId, type RelationAction } from "../src/orchestration-service";
-import { ORCHESTRATION_DELIVERY_GUIDANCE, ORCHESTRATION_PHASED_GUIDANCE, ORCHESTRATION_SKILL_BODY } from "../src/orchestration-skill";
-import { OrchestrationStore, type OrchestrationIntent, type OrchestrationLedger, type OrchestrationRun } from "../src/orchestration-store";
-import type { ManagedFactsHost, ManagedFactsLedger } from "../src/managed-facts-host";
-import type { ManagedRuntimeHost } from "../src/managed-runtime-host";
-import type { ManagedRuntimeCommand, ManagedRuntimeReceipt } from "../src/managed-runtime-service";
+import { assignmentInput } from "../src/main/orchestration/orchestration-admission";
+import { applyControllerDecision, saveControllerDecision, type DecisionAction } from "../src/main/orchestration/orchestration-decisions";
+import { OrchestrationHost } from "../src/main/orchestration/orchestration-host";
+import { collectOrchestrationIntents } from "../src/main/orchestration/orchestration-intents";
+import { OrchestrationService, orchestrationId, type RelationAction } from "../src/main/orchestration/orchestration-service";
+import { ORCHESTRATION_DELIVERY_GUIDANCE, ORCHESTRATION_PHASED_GUIDANCE, ORCHESTRATION_SKILL_BODY } from "../src/shared/orchestration/orchestration-skill";
+import { OrchestrationStore, type OrchestrationIntent, type OrchestrationLedger, type OrchestrationRun } from "../src/main/orchestration/orchestration-store";
+import type { ManagedFactsHost, ManagedFactsLedger } from "../src/main/orchestration/managed-facts-host";
+import type { ManagedRuntimeHost } from "../src/main/orchestration/managed-runtime-host";
+import type { ManagedRuntimeCommand, ManagedRuntimeReceipt } from "../src/shared/node/managed-runtime-service";
 
 /** 用真实服务和 Host 配合可控 Worker，所有文件和状态仅存在临时目录。 */
 async function fixture(t: TestContext, review = false) {

@@ -73,7 +73,7 @@ export type CliCommand =
 /** CLI Action；审批 Action 只携带宿主决定，不携带冻结调用字段。 */
 export type CliAction =
   /** delivery 只在已有活动 Turn 时生效；省略时与 Web 一致，默认 steer。 */
-  | { type: "submit_prompt"; content: string; delivery?: "steer" | "queue"; images?: Array<{ name: string; mimeType: string; bytes: Uint8Array }> }
+  | { type: "submit_prompt"; content: string; displayPrompt?:string; delivery?: "steer" | "queue"; images?: Array<{ name: string; mimeType: string; bytes: Uint8Array }> }
   | { type: "approve"; expected?: { sessionId: string; turnId: string; approvalId: string }; decision: "allow_once" | "allow_session" | "allow_workspace" | "deny" }
   | { type: "compact" }
   | { type: "show_context"; all: boolean }
@@ -86,6 +86,8 @@ export type CliAction =
   | { type: "list_permission_grants" }
   /** 按 toolName+constraint 精确撤销一条持久授权；constraint 由用户从列表复制，不做模糊匹配。 */
   | { type: "revoke_permission_grant"; constraint: string }
+  | { type: "fork_session"; atTurnId?:string; requestId?:string }
+  | { type: "session_attachments"; id?:string }
   | { type: "open_model_picker" }
   | { type: "set_model"; provider?: string; modelId: string }
   | { type: "open_effort_picker" }
@@ -247,7 +249,7 @@ export interface CliRenderer {
 export type CliPublicEvent =
   | { type: "thread_wait"; seq: number; turnId: string; phase: "waiting" | "processing" | "none"; pending: number; running: number; approvals: number }
   | { type: "turn_started"; seq: number; turnId: string; stepCount: number }
-  | { type: "reasoning_summary"; seq: number; turnId: string; summary: string }
+  | { type: "reasoning_summary"; seq: number; turnId: string; stepId?: string; summary: string }
   | { type: "reasoning_hidden"; seq: number; turnId: string }
   | { type: "answer_delta"; seq: number; turnId: string; delta: string }
   | { type: "answer_reset"; seq: number; turnId: string }
@@ -284,7 +286,7 @@ export type CliPublicEvent =
   | { type: "input_queued"; seq: number; turnId: string; inputId: string; delivery: "steer" | "queue" }
   | { type: "todo_updated"; seq: number; turnId: string; todos: TodoItem[]; counts: TodoCounts }
   | { type: "input_joined" | "input_consumed"; seq: number; turnId: string; inputId: string }
-  | { type: "model_recovery"; seq: number; turnId: string; reason: string; attempt: number; maxAttempts: number }
+  | { type: "model_recovery"; seq: number; turnId: string; stepId?: string; reason: string; attempt: number; maxAttempts: number }
   | { type: "context_overflow"; seq: number; turnId: string }
   | { type: "context_compact_started"; seq: number; turnId: string }
   | { type: "context_compacted"; seq: number; turnId: string; preTokens: number; postTokens: number }

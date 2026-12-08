@@ -161,6 +161,15 @@ const PROVIDER_RECOVERY_JITTER_RATIO = readRatioEnv("AGENT_PROVIDER_RECOVERY_JIT
 const MAX_MUTATION_GATE_RECOVERY_ATTEMPTS = 1;
 /** 原生图片重试耗尽后持久保留的回退标记，恢复不得重新消耗原生预算。 */
 const IMAGE_FALLBACK_MARKER = "【图片视觉回退】当前 Turn 已转入受控视觉工具路径。";
+const SESSION_IMAGE_FALLBACK_PATH = "@session-image";
+const SESSION_IMAGE_INSTRUCTION = "优先直接观察已附加的图片。仅当附件本身无法加载或读取像素时，单独调用 vision_analyze，path 填 @session-image，prompt 写用户的看图问题。图片可读取但内容模糊或没有目标信息时，直接说明观察结果。";
+
+/** 只识别供应商协议明确给出的图片输入错误，登录、额度和安全拒绝沿用原处理。 */
+function isImageInputRejected(error: AgentSampleError): boolean {
+  return error.code === "PROVIDER_REQUEST_REJECTED"
+    && (error.providerHttpStatus === undefined || error.providerHttpStatus === 400 || error.providerHttpStatus === 422)
+    && /^code:(?:invalid_image|invalid_image_format|invalid_image_mode|invalid_base64_image|invalid_image_url|image_parse_error|unsupported_image|unsupported_image_type|image_not_supported)$/u.test(error.providerFailureDetail ?? "");
+}
 
 /** 模型输出恢复 meta message：仅服务端注入，不携带工具参数。 */
 const RECOVERY_META_MESSAGE = "上一轮输出在工具参数完成前被截断。直接继续当前任务，不要道歉或复述；把剩余文件修改拆成更小的 edit_file 调用。已有文件优先 edit_file，write_file 只用于新建小文件或明确的完整重写。";
@@ -523,6 +532,10 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
 
   restoreFileReadStates(context.checkpoint);
   const activeSkills = [...(context.checkpoint?.activeSkills ?? context.activeSkills ?? [])];
+  const verificationContinuation = context.checkpoint?.interruptionReason === "write_verification" || context.checkpoint?.mutationGate?.verificationOnly === true;
+  let verificationOnly = verificationContinuation;
+  /** 运行中加入 Skill 后，启动和后续采样沿用相同工具交集。 */
+  function skillTools(){
   const skillRestrictions = activeSkills
     .map((active) => context.skills?.catalog.find((skill) => skill.skillId === active.skillId)?.allowedTools)
     .filter((value): value is string[] => Boolean(value?.length));
@@ -530,11 +543,12 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
     (current, restriction) => new Set([...current].filter((tool) => restriction.includes(tool))),
     new Set(context.toolRegistry.getModelDefinitions().map((definition) => definition.name)),
   );
-  const verificationContinuation = context.checkpoint?.interruptionReason === "write_verification" || context.checkpoint?.mutationGate?.verificationOnly === true;
-  let verificationOnly = verificationContinuation;
-  const policyAllowedTools = verificationContinuation
+  return verificationContinuation
     ? (skillRestrictions.length ? [...skillAllowedIntersection].filter(function onlyRead(tool) { return tool === "read_file"; }) : ["read_file"])
     : skillRestrictions.length ? [...skillAllowedIntersection, "skill"] : undefined;
+
+  }
+  let policyAllowedTools=skillTools();
 
   const executor = new ToolExecutor(context.toolRegistry, {
     capabilityCeiling: context.capabilityCeiling,
@@ -552,7 +566,7 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
     resolveExternalRestriction: context.permissionContext.resolveExternalRestriction,
     externalExecutionAuthority: context.permissionContext.externalExecutionAuthority,
     executionSessionId: context.sessionId,
-    allowedTools: policyAllowedTools,
+    get allowedTools(){return policyAllowedTools;},
     visionAnalyzer: context.visionAnalyzer,
     sandbox: context.sandbox,
     hostMutationProtection: context.hostMutationProtection,
@@ -616,9 +630,10 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
       const result = await executor.execute({ callId: call.id, toolName: call.name, input: call.input }, { signal: currentSignal, reportingAgreement: { taskId: target.taskId, explicit: target.reportingInstructions !== undefined } });
       if (result.status === "success") target.agreementPending = false;
       pushMessage(toAssistantMessage({ content: "", toolCalls: [call], reasoningSummary: "更新执行目标汇报约定" }), "conversation");
-      pushMessage(toToolMessage(call, result), "conversation");
+      const summary=result.status==="approval_required"?"汇报约定尚未送达，请显式调用 send_thread 申请批准":"协作任务观察";
+      pushMessage(result.status==="approval_required"?createAgentToolResultMessage({toolCallId:call.id,text:summary,isError:true}):toToolMessage(call,result),"conversation");
       completedCallIds.add(call.id);
-      yield { type: "tool_result", turnId, stepId, callId: call.id, toolName: call.name, result, retryCount: 0, summary: "协作任务观察" };
+      yield { type: "tool_result", turnId, stepId, callId: call.id, toolName: call.name, result, retryCount: 0, summary };
     }
   }
 
@@ -955,8 +970,9 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
   function getVisibleToolDefinitions() {
     if (uiTextFallbackOnly) return [];
     const definitions = context.toolRegistry.getModelDefinitions();
-    if (!policyAllowedTools) return definitions;
-    return definitions.filter((definition) => policyAllowedTools.includes(definition.name));
+    const allowed=policyAllowedTools;
+    if (!allowed) return definitions;
+    return definitions.filter((definition) => allowed.includes(definition.name));
   }
 
   /** 仅在采样前后、完整工具组或完成前注入 steer，绝不拆开 tool call/result 原子组。 */
@@ -969,6 +985,11 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
       // 另一会话消息仍以 user 载体进入模型，但必须带可信来源标注，不能伪装成当前用户直接指令。
       const internalAgreement = injected.origin?.kind === "thread" && injected.origin.purpose === "reporting_agreement";
       const injectedText = internalAgreement ? `【协作内部上下文：汇报约定】\n${injected.content}` : injected.origin?.kind === "thread" ? `【来自协作会话 ${injected.origin.threadId} 的消息】\n${injected.content}` : injected.content;
+      for(const skill of injected.skills??[]){
+        pushMessage(createAgentTextMessage("system",skill.content),"system");
+        if(!activeSkills.some(function same(s){return s.skillId===skill.skillId;}))activeSkills.push({skillId:skill.skillId,contentHash:skill.contentHash});
+      }
+      if(injected.skills?.length)policyAllowedTools=skillTools();
       pushMessage({ role: "user", content: [{ type: "text", text: injectedText }, ...(injected.images ?? [])] }, "conversation");
       if (!internalAgreement) {
         resetToolGuardrail();
@@ -1187,9 +1208,9 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
         const resumeErrorCode = result.status === "error" ? (result as { error: { code: string } }).error.code : undefined;
         const resumeDisplay = buildToolDisplayInfo(pendingCall.name, pendingCall.input, "output" in result ? (result as Record<string, unknown>).output : undefined, resumeErrorCode);
         yield { type: "tool_result", turnId, stepId, callId: pendingCall.id, toolName: pendingCall.name, result, retryCount: 0, ...resumeDisplay };
-        if (pendingCall.id.startsWith("image-fallback-") && result.status === "error") {
+        if (pendingCall.id.startsWith("image-fallback-") && (result.status === "error" || result.status === "timeout")) {
           const checkpoint: AgentCheckpoint = { turnId, status: "failed", stepCount, messages, completedCallIds: [...completedCallIds], ...mutationGateSnapshot(), ...usageAnchorSnapshot(), ...runtimeBudgetSnapshot(), ...contextUsageSnapshot(), ...toolGuardrailSnapshot(), ...todoSnapshotSnapshot(), ...threadObservationSnapshot(), ...checkpointContext(context.contextSnapshot, activeSkills) };
-          yield { type: "turn_failed", turnId, checkpoint, error: "图片视觉分析失败，无法继续处理", errorCode: "IMAGE_VISION_FAILED", failureStage: "tool_execution" };
+          yield { type: "turn_failed", turnId, checkpoint, error: "视觉理解失败", errorCode: "IMAGE_VISION_FAILED", failureStage: "tool_execution" };
           return;
         }
         const pendingGuardrailAction = observeToolProgress(pendingCall, result);
@@ -1273,6 +1294,7 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
           const compactUsageEvent = contextUsageUpdatedEvent();
           if (compactUsageEvent) yield compactUsageEvent;
         } catch (error) {
+          if (currentSignal.aborted || error instanceof Error && error.name === "AbortError") throw error;
           const message = error instanceof Error ? error.message : "auto compact 失败";
           const checkpoint: AgentCheckpoint = {
             turnId,
@@ -1304,6 +1326,8 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
       injectedSinceSample = false;
       let sampled: AgentSampleResult | undefined;
       let streamedContent = "";
+      let nativeImageRequest = false;
+      let currentNativeImageRequest = false;
       // 只统计真正投影给展示端的正文；RAG 模式下的内部流不构成"已输出内容"。
       let streamedAnswerEmitted = false;
       // 输出截断或空响应恢复时扩大输出预算，避免模型把预算耗尽在隐藏推理上后仍无法发起工具调用。
@@ -1313,8 +1337,15 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
 
       // ── 采样段：捕获 AgentSampleError 并进入有界恢复 ──
       try {
-        const fallbackMode = !context.supportsImageInput || messages.some(function hasFallback(message) { return message.role === "system" && getAgentMessageText(message) === `${IMAGE_FALLBACK_MARKER}${turnId}`; });
+        const nativeFallback = messages.some(function hasFallback(message) { return message.role === "system" && getAgentMessageText(message) === `${IMAGE_FALLBACK_MARKER}${turnId}`; });
+        const fallbackMode = !context.supportsImageInput || nativeFallback;
+        const latestInput = messages.slice().reverse().find(function isUserInput(message) { return message.role === "user" && message.content[0]?.type !== "tool-result"; });
+        const currentImages = new Set(latestInput ? getAgentImageReferences(latestInput).map(function imageId(image) { return image.id; }) : []);
         const completedImageIds = new Set<string>();
+        // 当前附件触发回退时只把本次提交的副本发给视觉连接，历史附件只保留原对话结果。
+        if (fallbackMode && currentImages.size) {
+          for (const image of messages.flatMap(getAgentImageReferences)) if (!currentImages.has(image.id)) completedImageIds.add(image.id);
+        }
         for (const message of messages) {
           const block = message.content[0];
           if (block?.type !== "tool-result" || block.isError) continue;
@@ -1341,7 +1372,11 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
         const sampleOptions = uiTextFallbackOnly ? { ...context.modelSampleOptions, toolChoice: undefined }
           : forceAnswer ? { ...context.modelSampleOptions, toolChoice: { name: CHAT_RAG_ANSWER_TOOL.function.name } } : context.modelSampleOptions;
         const imageData = preparedImages.imageData;
-        if (!sampled) for await (const event of streamModelSample(context.modelSampler, sampleMessages, sampleTools, currentSignal, recoveryMaxTokens, sampleOptions, imageData)) {
+        nativeImageRequest = !fallbackMode && Object.keys(imageData).length > 0;
+        currentNativeImageRequest = nativeImageRequest && currentImages.size > 0;
+        const canRequestImageFallback = currentNativeImageRequest && sampleTools.some(function isVision(tool) { return tool.function.name === "vision_analyze"; });
+        const modelMessages = canRequestImageFallback ? [...sampleMessages, createAgentTextMessage("system", SESSION_IMAGE_INSTRUCTION)] : sampleMessages;
+        if (!sampled) for await (const event of streamModelSample(context.modelSampler, modelMessages, sampleTools, currentSignal, recoveryMaxTokens, sampleOptions, imageData)) {
           if ("delta" in event) {
             streamedContent += event.delta;
             if (context.chat?.retrievalMode !== "rag") {
@@ -1351,6 +1386,16 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
           } else {
             sampled = event.sampled;
           }
+        }
+        if (canRequestImageFallback && sampled?.toolCalls.some(function asksForAttachment(call) {
+          return call.name === "vision_analyze" && (call.input as { path?: unknown } | null)?.path === SESSION_IMAGE_FALLBACK_PATH;
+        })) {
+          currentSignal.throwIfAborted();
+          recordSampleUsage(sampled);
+          if (streamedContent) yield { type: "answer_discard", turnId, stepId };
+          pushMessage(createAgentTextMessage("system", `${IMAGE_FALLBACK_MARKER}${turnId}`), "system");
+          await persistSafeToolBatchCheckpoint();
+          continue;
         }
       } catch (sampleError) {
         // 用户取消优先级最高
@@ -1367,6 +1412,11 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
         if (!(sampleError instanceof AgentSampleError)) throw sampleError;
 
         const code = sampleError.code;
+        if (currentNativeImageRequest && !streamedAnswerEmitted && isImageInputRejected(sampleError)) {
+          pushMessage(createAgentTextMessage("system", `${IMAGE_FALLBACK_MARKER}${turnId}`), "system");
+          await persistSafeToolBatchCheckpoint();
+          continue;
+        }
         if (code === "CONTEXT_OVERFLOW") {
           const checkpoint: AgentCheckpoint = { turnId, status: "failed", stepCount, messages, pendingCalls, completedCallIds: [...completedCallIds], ...mutationGateSnapshot(), ...usageAnchorSnapshot(), ...runtimeBudgetSnapshot(), ...contextUsageSnapshot(), ...toolGuardrailSnapshot(), ...todoSnapshotSnapshot(), ...threadObservationSnapshot(), ...checkpointContext(context.contextSnapshot, activeSkills) };
           yield { type: "context_overflow", turnId, stepId, checkpoint };
@@ -1401,7 +1451,7 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
           && sampleError.retryAfterMs > PROVIDER_RECOVERY_MAX_DELAY_MS;
 
         if (attempts >= maxAttempts || retryAfterExceeded) {
-          if (transientProviderError && !retryAfterExceeded && context.supportsImageInput && messages.some(function hasImage(message) { return getAgentImageReferences(message).length > 0; }) && !messages.some(function hasFallback(message) { return message.role === "system" && getAgentMessageText(message) === `${IMAGE_FALLBACK_MARKER}${turnId}`; })) {
+          if ((transientProviderError && nativeImageRequest || code === "EMPTY_RESPONSE" && currentNativeImageRequest) && !retryAfterExceeded && !streamedAnswerEmitted) {
             pushMessage(createAgentTextMessage("system", `${IMAGE_FALLBACK_MARKER}${turnId}`), "system");
             await persistSafeToolBatchCheckpoint();
             continue;
@@ -1539,12 +1589,12 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
             });
             observeThreadWait(call, result);
             if (timeout && !changed) continue;
-            pushMessage(toAssistantMessage({ ...sampled, content: "", toolCalls: [call] }), "conversation");
+            pushMessage(toAssistantMessage({ content: "", toolCalls: [call], reasoningSummary: "等待协作任务状态变化" }), "conversation");
             pushMessage(toToolMessage(call, result), "conversation");
             completedCallIds.add(call.id);
             for await (const event of updateObservedAgreement(stepId)) yield event;
             for await (const event of consumeObservedProgress(result, stepId)) yield event;
-            yield { type: "tool_result", turnId, stepId, callId: call.id, toolName: call.name, result, retryCount: 0, summary: "协作任务观察" };
+            yield { type: "tool_result", turnId, stepId, callId: call.id, toolName: call.name, result, retryCount: 0, summary: result.status === "approval_required" ? "汇报约定尚未送达，请显式调用 send_thread 申请批准" : "协作任务观察" };
             if (result.status !== "success") {
               const checkpoint: AgentCheckpoint = { turnId, status: "interrupted_recoverable", stepCount, messages, completedCallIds: [...completedCallIds], consumedInputIds: [...consumedInputIds], ...mutationGateSnapshot(), ...usageAnchorSnapshot(), ...runtimeBudgetSnapshot(), ...contextUsageSnapshot(), ...toolGuardrailSnapshot(), ...todoSnapshotSnapshot(), ...threadObservationSnapshot(), ...checkpointContext(context.contextSnapshot, activeSkills) };
               yield { type: "turn_interrupted", turnId, checkpoint, error: "持续观察暂时不可用；可继续当前会话或明确停止观察" };
@@ -1647,6 +1697,7 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
         yield { type: "tool_started", turnId, stepId, callId: call.id, toolName: call.name, ...startDisplay };
       }
 
+      let unreadEditCount=0;
       for (let index = 0; index < sampledToolCalls.length;) {
         const batch: AgentToolCall[] = [];
         // todo_write 可携带需审批的文件集合，独立执行以保留原调用/回放顺序及完整暂停边界。
@@ -1702,6 +1753,9 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
               const toolUsageEvent = contextUsageUpdatedEvent();
               if (toolUsageEvent) yield toolUsageEvent;
               const resultErrorCode = item.result.status === "error" ? item.result.error.code : undefined;
+              if(item.call.name==="edit_file" && resultErrorCode==="FILE_NOT_READ"){
+                unreadEditCount++;
+              }
               if (sampledToolCalls.length === 1 && resultErrorCode === "INVALID_INPUT" && isTrustedUiCall(item.call)) beginUiTextFallback();
               const resultDisplay = buildToolDisplayInfo(item.call.name, item.call.input, "output" in item.result ? item.result.output : undefined, resultErrorCode);
               yield { type: "tool_result", turnId, stepId, callId: item.call.id, toolName: item.call.name, result: item.result, retryCount: item.retryCount, ...resultDisplay };
@@ -1732,16 +1786,20 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
             yield { type: "turn_paused", turnId, checkpoint };
             return;
           }
-          if (item.call.id.startsWith("image-fallback-") && item.result.status === "error") {
+          if (item.call.id.startsWith("image-fallback-") && (item.result.status === "error" || item.result.status === "timeout")) {
             const checkpoint: AgentCheckpoint = { turnId, status: "failed", stepCount, messages, completedCallIds: [...completedCallIds], ...mutationGateSnapshot(), ...usageAnchorSnapshot(), ...runtimeBudgetSnapshot(), ...contextUsageSnapshot(), ...toolGuardrailSnapshot(), ...todoSnapshotSnapshot(), ...threadObservationSnapshot(), ...checkpointContext(context.contextSnapshot, activeSkills) };
-            yield { type: "turn_failed", turnId, checkpoint, error: "图片视觉分析失败，无法继续处理", errorCode: "IMAGE_VISION_FAILED", failureStage: "tool_execution" };
+            yield { type: "turn_failed", turnId, checkpoint, error: "视觉理解失败", errorCode: "IMAGE_VISION_FAILED", failureStage: "tool_execution" };
             return;
           }
           completedCallIds.add(item.call.id);
           observeThreadWait(item.call, item.result);
           if (item.call.name === "wait_threads") for await (const event of updateObservedAgreement(stepId)) yield event;
           if (item.call.name === "wait_threads") for await (const event of consumeObservedProgress(item.result, stepId)) yield event;
-          const todoOutput = item.call.name === "todo_write" && item.result.status === "success"
+          // 空列表附带文件集合只申请权限；单独提交空列表仍显式清空进度。
+          const targets = item.call.input as {fileTargets?:unknown[];externalFileTargets?:unknown[]}|null;
+          const approvalOnly = item.call.name==="todo_write" && item.result.status==="success"
+            && !(item.result.output as TodoWriteResult).todos.length && (targets?.fileTargets?.length || targets?.externalFileTargets?.length);
+          const todoOutput = !approvalOnly && item.call.name === "todo_write" && item.result.status === "success"
             ? item.result.output as TodoWriteResult
             : undefined;
           const todoProgressed = todoOutput ? hasTodoProgress(todoSnapshot, todoOutput.todos) : false;
@@ -1803,6 +1861,9 @@ export async function* runKernel(context: RunContext): AsyncGenerator<AgentLoopE
           }
         }
         await persistSafeToolBatchCheckpoint(pendingCalls);
+      }
+      if(unreadEditCount){
+        pushMessage(createAgentTextMessage("system","本步有 "+unreadEditCount+" 次 edit_file 返回 FILE_NOT_READ。按对应工具调用识别失败目标。先确认文件存在，使用 grep_files 定位待改行，下一步合批 read_file 读取这些范围。核对返回的文本后仅重试仍需修改的目标，已经成功的编辑保留。"),"system");
       }
       for await (const inputEvent of drainSteer("after_tools")) yield inputEvent;
       stepCount++;

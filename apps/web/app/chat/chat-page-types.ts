@@ -12,6 +12,8 @@ import type { SessionTaskTerminalSnapshot } from "./session-task-controller";
 import type { ProvisionalSessionIdentity } from "./session-chat-host";
 
 export interface SelectedFile {
+  existing?:SessionImageAttachment;
+  previewUrl?:string;
   name: string;
   size: number;
   file: File;
@@ -19,6 +21,8 @@ export interface SelectedFile {
 
 /** Composer 对外只暴露提交时需要的最小受控动作，输入字符不回流页面装配层。 */
 export interface ComposerInputActions {
+  workSetting?(action:import("../../../cli/src/types").CliAction):void;
+  addFile?(path:string):void;
   setInput(value: string): void;
 }
 
@@ -29,6 +33,17 @@ export interface SessionImageAttachment {
 }
 
 export interface Message {
+  createdThreads?: SessionMessage["createdThreads"];
+  artifacts?:string[];
+  frozenReply?: SessionMessage["frozenReply"];
+  frozenEdits?: import("../../../desktop/src/shared/work/work-file-types").WorkDiffFile[];
+  inheritedDiffs?: import("@/lib/session-store").EditDiffRecord[];
+  fileMentions?:{path:string;start:number}[];
+  selectedSkills?:SelectedSkill[];
+  editableAfterStop?:boolean;
+  modelChange?:string;
+  forkTurnId?:string;
+  inherited?:boolean;
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -56,6 +71,7 @@ export interface Message {
   /** 继续请求本身失败的结构化原因；只在当前消息内展示，不隐藏可恢复入口。 */
   recoveryError?: string;
   /** 停止请求与权威确认分开呈现，待确认保留再次停止入口。 */
+  manualStop?: boolean;
   stopState?: "requesting" | "pending" | "stopped";
   /** 本地实时请求尚未被 History 持久化投影确认。 */
   optimistic?: boolean;
@@ -84,6 +100,7 @@ export interface SkillCatalogEntry {
 }
 
 export interface SelectedSkill {
+  mention?: {start:number;label:string};
   skillRef: string;
   arguments?: string;
   pinned?: boolean;
@@ -103,6 +120,7 @@ export interface SessionAgentState {
 }
 
 export interface PendingAgentInput {
+  fileMentions?:{path:string;start:number}[];
   inputId: string;
   clientMessageId: string;
   delivery: "steer" | "queue";
@@ -123,6 +141,7 @@ export interface SessionHistoryPayload extends SessionTaskTerminalSnapshot {
   pendingInputs?: PendingAgentInput[];
   turnId?: string;
   readOnlyReason?: "WORK_HISTORY_READ_ONLY";
+  execution?: { turnId: string; execution: string } | null;
   attachments?: ChatAttachmentView[];
   /** Core 最新安全 Context Usage 快照；null/缺失表示当前无可用展示事实。 */
   contextUsage?: ContextUsageView | null;

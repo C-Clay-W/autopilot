@@ -3,9 +3,9 @@
  */
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { getAgentWorkspaceRoot } from "@/lib/agent-workspace";
-import { createNodeSessionImageStore } from "@autopilot-agent/adapters";
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
@@ -38,9 +38,23 @@ interface UploadedImage {
 /** Work 图片附件的领域错误；校验/缺失与磁盘、元数据等内部故障分别表达。 */
 export class SessionAttachmentError extends Error {
   /** 保留附件领域错误码与标准堆栈，HTTP 层仅使用固定安全映射。 */
-  constructor(public readonly code: "WORK_ATTACHMENT_INVALID" | "WORK_ATTACHMENT_NOT_FOUND") {
+  constructor(public readonly code: "WORK_ATTACHMENT_INVALID" | "WORK_ATTACHMENT_NOT_FOUND" | "WORK_ATTACHMENT_UNAVAILABLE") {
     super(code);
     this.name = "SessionAttachmentError";
+  }
+}
+
+/** 使用 Node CJS 边界加载图片存储，并在解码前单独识别原生依赖故障。 */
+function loadNativeImageStore(workspaceRoot: string) {
+  try {
+    const requireFromWeb = eval("require") as NodeRequire;
+    const requireFromCore = createRequire(requireFromWeb.resolve("@autopilot-agent/core"));
+    requireFromCore("@napi-rs/canvas");
+    const adapters = requireFromWeb("@autopilot-agent/adapters") as typeof import("@autopilot-agent/adapters");
+    return adapters.createNodeSessionImageStore(workspaceRoot);
+  } catch (error) {
+    console.error("Work 图片存储原生依赖加载失败", error);
+    throw new SessionAttachmentError("WORK_ATTACHMENT_UNAVAILABLE");
   }
 }
 
@@ -67,9 +81,11 @@ export async function storeSessionImage(sessionId: string, file: UploadedImage):
   if (!file.size || file.size > MAX_IMAGE_BYTES) throw new SessionAttachmentError("WORK_ATTACHMENT_INVALID");
   const bytes = Buffer.from(await file.arrayBuffer());
   if (bytes.length !== file.size || bytes.length > MAX_IMAGE_BYTES) throw new SessionAttachmentError("WORK_ATTACHMENT_INVALID");
+  const workspaceRoot = getAgentWorkspaceRoot();
+  const store = loadNativeImageStore(workspaceRoot);
   try {
-    const attachment = await createNodeSessionImageStore(getAgentWorkspaceRoot()).put({ sessionId, name, mimeType: inputMimeType, bytes });
-    if (getWorkspaceRelativePath(path.resolve(getAgentWorkspaceRoot(), attachment.relativePath)) !== attachment.relativePath) throw new Error("图片附件路径越界");
+    const attachment = await store.put({ sessionId, name, mimeType: inputMimeType, bytes });
+    if (getWorkspaceRelativePath(path.resolve(workspaceRoot, attachment.relativePath)) !== attachment.relativePath) throw new Error("图片附件路径越界");
     return attachment;
   }
   catch (error) {

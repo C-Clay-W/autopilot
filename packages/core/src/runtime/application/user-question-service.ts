@@ -152,11 +152,14 @@ function normalizeAnswers(record: StoredUserQuestion, answers: UserQuestionAnswe
       const answer = inputById.get(question.id);
       if (!answer || !Array.isArray(answer.selected)) throw new AgentRuntimeError("QUESTION_ANSWER_INVALID", "答案不属于当前问题请求");
       const selected = answer.selected.map(function normalizeSelected(label) { return readText(label, 1, 80, "选中项"); });
-      const custom = answer.custom === undefined ? undefined : readText(answer.custom, 1, 2000, "补充说明");
-      if ((selected.length === 1 && custom === undefined && question.options.some((option) => option.label === selected[0])) || (selected.length === 0 && custom !== undefined)) {
-        return custom === undefined ? { id: question.id, selected } : { id: question.id, selected: [], custom };
+      const custom = answer.custom;
+      if(custom!==undefined && (typeof custom!=="string" || !custom.trim() || custom.length>2000)){
+        throw new AgentRuntimeError("QUESTION_ANSWER_INVALID","补充说明须为 1 到 2000 个字符的非空文本");
       }
-      throw new AgentRuntimeError("QUESTION_ANSWER_INVALID", "每题只能单选一个已有选项，或填写补充说明");
+      if(selected.length===1 && question.options.some(function offered(option){return option.label===selected[0];}) || !selected.length && custom!==undefined){
+        return {id:question.id,selected,...(custom!==undefined?{custom}:{})};
+      }
+      throw new AgentRuntimeError("QUESTION_ANSWER_INVALID","每题请选择一个已有选项或填写补充说明");
     }),
   };
 }

@@ -1,5 +1,6 @@
 /** Node SessionResourceStore：删除工作区内由 Session 独占的 Web 图片附件目录。 */
 
+import { withImageLock } from "./node-session-image-store";
 import fs from "node:fs";
 import path from "node:path";
 import type { SessionResourceStore } from "@autopilot-agent/core";
@@ -19,7 +20,10 @@ export function createNodeSessionResourceStore(workspaceRoot: string): SessionRe
       if (!isAttachmentSessionId(sessionId)) return;
       const target = path.join(uploadsRoot, sessionId);
       if (!target.startsWith(`${uploadsRoot}${path.sep}`)) throw new Error("SESSION_RESOURCE_PATH_INVALID");
-      fs.rmSync(target, { recursive: true, force: true, maxRetries: 2 });
+      await withImageLock(root,sessionId,function removeImages(){
+        if (fs.existsSync(uploadsRoot) && fs.lstatSync(uploadsRoot).isSymbolicLink()) throw new Error("SESSION_RESOURCE_PATH_INVALID");
+        fs.rmSync(target, { recursive: true, force: true, maxRetries: 2 });
+      });
     },
   };
 }

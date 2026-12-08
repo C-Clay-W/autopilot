@@ -20,8 +20,16 @@ export async function GET(request: Request, context: { params: Promise<{ workspa
     const turn = requested ? await ports.turnStore.get(requested) : await ports.turnStore.getLatest(sessionId);
     if (turn && turn.sessionId !== sessionId) return workSessionErrorResponse("TURN_NOT_FOUND");
     const checkpoint = requested && turn ? await ports.checkpointStore.getByTurn(sessionId, turn.id) : undefined;
-    const terminal = turn && ["interrupted", "completed", "failed", "limit_reached"].includes(turn.status);
-    const inactive = checkpoint && !["running", "awaiting_approval", "awaiting_user_input"].includes(checkpoint.status);
-    return Response.json({ turnId: turn?.id ?? null, status: turn?.status ?? null, ...(requested ? { cancellation: terminal && inactive ? "confirmed" : "pending" } : {}) });
+    const interrupted=turn?.status==="interrupted" && checkpoint && ["interrupted","interrupted_recoverable"].includes(checkpoint.status);
+    const activeJobs=interrupted && (await ports.jobStore.listBySession(sessionId)).some(function active(job){return job.turnId===requested && ["starting","running","stopping"].includes(job.status);});
+    const confirmed=interrupted && !activeJobs && workspace.turnHost?.status(turn.id)?.state!=="running";
+    // 已停止仅说明执行结束；继续资格还需由原宿主及 Core 的最新恢复状态确认。
+    const record=confirmed ? workspace.turnHost?.status(turn.id) : undefined;
+    const execution=record?.sessionId===sessionId && record.state==="settled" ? await workspace.runtime.turns.getExecutionState({sessionId}) : undefined;
+    const recovery=record?.interruptedSeq!==undefined && record.interruptedSeq===execution?.lastSeq && execution.turnId===requested && execution.execution==="inactive" && (!execution.executionHost || execution.executionHost==="web-work-v1")
+      ? await workspace.runtime.turns.getRecoverableState({sessionId}) : undefined;
+    const canContinue=recovery?.turnId===turn?.id && recovery?.sessionId===sessionId &&
+      recovery.lastSeq===record?.interruptedSeq && recovery.execution==="inactive" && recovery.status==="interrupted_recoverable" && recovery.recoverable && recovery.termination?.recoverable!==false;
+    return Response.json({ ...(confirmed ? {canContinue:Boolean(canContinue)} : {}),turnId: turn?.id ?? null, status: turn?.status ?? null, ...(turn?.completedAt ? {completedAt:turn.completedAt} : {}), ...(requested ? { cancellation: confirmed ? "confirmed" : "pending" } : {}) });
   });
 }

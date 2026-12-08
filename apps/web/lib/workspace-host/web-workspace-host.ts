@@ -6,7 +6,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
   canonicalizeNodePath,
@@ -14,6 +15,7 @@ import {
   createNodeWorkspaceId,
   createNodeWorkspaceRegistry,
   resolveNodeStateRoot,
+  resolveNodeGlobalStateRoot,
   type WorkspaceRegistry,
 } from "@autopilot-agent/adapters";
 import type { AgentRuntimeFacade, WorkspaceTrustPolicy, WorkspaceTrustStatus } from "@autopilot-agent/core";
@@ -48,8 +50,9 @@ export interface WebWorkspaceTrustChallenge {
 /** 每个工作区唯一的 Runtime 与 Project 归属。 */
 export interface WebWorkspaceContext {
   workspaceId: string;
-  /** 仅供服务器 Route 使用的 canonical 根目录，绝不投影到浏览器。 */
+  /** 服务端 canonical 根目录。仅本机同源受信运行设置可返回用于当前目录提示的副本。 */
   workspaceRoot: string;
+  stateRoot?:string;
   runtime: AgentRuntimeFacade;
   projectId: string;
   /** 与该 Runtime 同生命周期的 Composition Root，避免 Route 重新装配到默认工作区。 */
@@ -63,6 +66,7 @@ export interface WebWorkspaceContext {
 /** Host 可稳定映射给 Route 的安全错误码。 */
 export type WebWorkspaceHostErrorCode =
   | "DIRECTORY_PICKER_UNAVAILABLE"
+  | "WORK_STOP_PENDING"
   | "DIRECTORY_PICKER_BUSY"
   | "DIRECTORY_SELECTION_EXPIRED"
   | "DIRECTORY_INVALID"
@@ -135,6 +139,18 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
   const selections = new Map<string, PendingSelection>();
   const challenges = new Map<string, PendingTrustChallenge>();
   const contexts = new Map<string, Promise<WebWorkspaceContext>>();
+  const removing = new Set<string>();
+  const navigationRoot=path.join(resolveNodeGlobalStateRoot({globalStateRoot:options.globalStateRoot}),"web-work-navigation");
+  /** 标记只影响 Web 宿主。使用摘要保证登记数据无法决定文件路径。 */
+  function removalMarker(id:string){
+    return path.join(navigationRoot,createHash("sha256").update(id).digest("hex"));
+  }
+  /** 只有 Web 主动选择并通过 Trust 的目录才能重新进入本端导航。 */
+  function registerHere(root:string){
+    const entry=registry.register(root);
+    fs.rmSync(removalMarker(entry.workspaceId),{force:true});
+    return entry;
+  }
   let pickerInFlight: AbortController | undefined;
 
   /** 返回指定目录的稳定 stateRoot 对应 TrustPolicy。 */
@@ -151,7 +167,7 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
     } catch {
       available = false;
     }
-    const trustStatus = (await getTrustPolicy(entry.workspaceRoot).getTrustStatus(entry.workspaceRoot)).status;
+    const trustStatus = available ? (await getTrustPolicy(entry.workspaceRoot).getTrustStatus(entry.workspaceRoot)).status : "pending";
     return { workspaceId: entry.workspaceId, displayName: entry.displayName, lastOpenedAt: entry.lastOpenedAt, available, trustStatus };
   }
 
@@ -241,6 +257,7 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
     return {
       workspaceId: input.workspaceId,
       workspaceRoot: input.workspaceRoot,
+      stateRoot:input.stateRoot,
       runtime,
       projectId: project.id,
       compositionRoot: root,
@@ -252,7 +269,7 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
   /** 根据 Registry 条目复查身份、Trust 并按 workspaceId 去重 Runtime bootstrap。 */
   async function getContext(workspaceId: string, requestOptions: { observeOnly?: boolean } = {}): Promise<WebWorkspaceContext> {
     const entry = getRegistryEntry(workspaceId);
-    if (!entry) throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND", "工作区不存在");
+    if (!entry || fs.existsSync(removalMarker(workspaceId))) throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND", "工作区不存在");
     const candidate = requireCanonicalDirectory(entry.workspaceRoot);
     if (candidate.workspaceId !== workspaceId) throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND", "工作区不存在");
     const trustStatus = (await getTrustPolicy(candidate.workspaceRoot).getTrustStatus(candidate.workspaceRoot)).status;
@@ -260,6 +277,8 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
       contexts.delete(workspaceId);
       throw new WebWorkspaceHostError("WORKSPACE_NOT_TRUSTED", "工作区尚未获得信任");
     }
+    if(getRegistryEntry(workspaceId)?.workspaceRoot!==entry.workspaceRoot)throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND","工作区不存在");
+    if(removing.has(workspaceId)) throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目正在收尾");
     const existing = contexts.get(workspaceId);
     if (existing) return existing;
     if (requestOptions.observeOnly) throw Object.assign(new Error("THREADS_UNAVAILABLE"), { code: "THREADS_UNAVAILABLE" });
@@ -277,7 +296,7 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
   return {
     /** 读取 Registry 与 Trust 摘要；不会扫描能力或创建状态目录。 */
     async listWorkspaces(): Promise<WebWorkspaceSummary[]> {
-      return Promise.all(registry.list().map(function mapWorkspace(entry) { return toSummary(entry); }));
+      return Promise.all(registry.list().filter(function visible(entry){return !fs.existsSync(removalMarker(entry.workspaceId));}).map(function mapWorkspace(entry) { return toSummary(entry); }));
     },
 
     /** 仅向本机 UI 声明原生 chooser 是否可用，不暴露平台、路径或底层错误。 */
@@ -347,7 +366,7 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
       const selection = consumeSelection(selectionToken);
       const candidate = requireCanonicalDirectory(selection.workspaceRoot);
       const trustStatus = (await getTrustPolicy(candidate.workspaceRoot).getTrustStatus(candidate.workspaceRoot)).status;
-      if (trustStatus === "trusted") return toSummary(registry.register(candidate.workspaceRoot));
+      if (trustStatus === "trusted") return toSummary(registerHere(candidate.workspaceRoot));
       const challengeId = randomUUID();
       challenges.set(challengeId, { ...selection, challengeId, trustStatus });
       return { challengeId, displayName: candidate.displayName, trustStatus };
@@ -365,23 +384,73 @@ export function createWebWorkspaceHost(options: CreateWebWorkspaceHostOptions = 
       await trustPolicy.grantTrust(candidate.workspaceRoot);
       const verified = await trustPolicy.getTrustStatus(candidate.workspaceRoot);
       if (verified.status !== "trusted") throw new WebWorkspaceHostError("WORKSPACE_NOT_TRUSTED", "工作区尚未获得信任");
-      const summary = await toSummary(registry.register(candidate.workspaceRoot));
+      const summary = await toSummary(registerHere(candidate.workspaceRoot));
       await getContext(summary.workspaceId);
       return summary;
     },
 
     getContext,
 
-    /** 只注销 Registry；不删除目录、Trust、state 或运行中的 Runtime。 */
+    /** 等待当前宿主执行和受控 Job 收尾后移除登记。 */
     async removeWorkspace(workspaceId: string): Promise<boolean> {
-      // 本宿主拥有的普通 Work 执行与协作驱动随注销停止；其他 owner 的会话只保留为可观察状态。
-      const pending = contexts.get(workspaceId);
-      contexts.delete(workspaceId);
-      if (pending) void pending.then(async function stopOwnedHosts(context) {
-        await context.turnHost?.stop();
-        await context.threadHost?.stop();
-      }).catch(function ignoreStop() { /* 停机失败不回滚注销 */ });
-      return registry.remove(workspaceId);
+      if (removing.has(workspaceId)) throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目正在收尾");
+      const entry=getRegistryEntry(workspaceId);
+      if(!entry || fs.existsSync(removalMarker(workspaceId)))return false;
+      removing.add(workspaceId);
+      let context:WebWorkspaceContext|undefined;
+      let restartRunner=false;
+      try {
+        context = await contexts.get(workspaceId);
+        if (context) {
+          context.turnHost?.suspendStarts?.(true);
+          restartRunner=!!context.threadHost?.isRunning();
+          const runner = await context.threadHost?.stop();
+          if (runner?.unconfirmedTurnIds.length) throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+          const host = context.turnHost;
+          for (const turnId of await host?.stop() ?? []) {
+            const record=host!.status(turnId);
+            if (!record || !await host!.waitSettled(turnId,5000)) throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+            const fact=await context.runtime.turns.getExecutionState({sessionId:record.sessionId,turnId});
+            if(fact?.execution!=="inactive" || fact.waiting || !fact.result)throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+          }
+          for (const session of await context.runtime.sessions.list()) {
+            if (session.projectId !== context.projectId || session.productMode === "chat") continue;
+            const fact=await context.runtime.turns.getExecutionState({sessionId:session.id});
+            if(fact && host?.status(fact.turnId)?.sessionId===session.id){
+              if(fact.execution!=="inactive")throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+              if(fact.waiting){
+                await context.runtime.turns.cancel({sessionId:session.id,turnId:fact.turnId});
+                const after=await context.runtime.turns.getExecutionState({sessionId:session.id,turnId:fact.turnId});
+                if(after?.execution!=="inactive" || after.waiting || !after.result)throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+              }
+            }
+            const jobs = context.runtime.jobs.forSession({workspaceId:context.workspaceRoot,sessionId:session.id});
+            let pageCursor:string|undefined;
+            do {
+              const page = await jobs.list({limit:50,pageCursor});
+              for (const job of page.jobs) {
+                if (!job.canStop || !["starting","running","stopping"].includes(job.status)) continue;
+                await jobs.stop({jobId:job.jobId,source:"host"});
+                if (["starting","running","stopping"].includes((await jobs.read({jobId:job.jobId})).job.status)) throw new WebWorkspaceHostError("WORK_STOP_PENDING","项目收尾尚未确认");
+              }
+              pageCursor = page.nextPageCursor;
+            } while(pageCursor);
+          }
+        }
+        if(getRegistryEntry(workspaceId)?.workspaceRoot!==entry.workspaceRoot)throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND","工作区登记已变化");
+        fs.mkdirSync(navigationRoot,{recursive:true});
+        const marker=removalMarker(workspaceId);
+        fs.writeFileSync(marker,"");
+        try {
+          if(!registry.remove(workspaceId))throw new WebWorkspaceHostError("WORKSPACE_NOT_FOUND","工作区登记已变化");
+        }catch(error){fs.rmSync(marker,{force:true});throw error;}
+        contexts.delete(workspaceId);
+        return true;
+      } catch(error) {
+        context?.turnHost?.suspendStarts?.(false);
+        if(restartRunner)context?.threadHost?.ensureStarted();
+        throw error;
+      } finally { removing.delete(workspaceId); }
     },
   };
 }

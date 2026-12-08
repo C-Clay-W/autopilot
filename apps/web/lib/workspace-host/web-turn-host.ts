@@ -24,6 +24,9 @@ export interface WebTurnRecord {
   state: WebTurnState;
   /** 启动前已知的上下文诊断；只在本次观察开始时投影一次。 */
   diagnostics: string[];
+  promptStop?:boolean;
+  /** 本宿主实际收到的中断边界；同 Turn 由其他 owner 再次执行后不能复用。 */
+  interruptedSeq?:number;
   /** 执行或启动失败的安全摘要；`turn_failed` 由流端点补发。 */
   failure?: WebTurnFailure;
 }
@@ -34,7 +37,7 @@ export interface WebTurnStartRequest {
   turnId: string;
   content: string;
   messages?: AgentMessage[];
-  continuity?: { source: "claimed_queue" };
+  continuity?: { source: "claimed_queue" } | { source: "explicit_continuation"; previousTurnId: string };
   runConfig?: Partial<RunConfig>;
   contextBudget?: ContextBudgetSnapshot;
   initialDiagnostics?: string[];
@@ -70,10 +73,18 @@ export interface WebTurnHost {
   bindExecutionOwner(register: (input: { threadId: string; turnId: string; cancel(): void }) => { activate(): void; release(): void }): void;
   /** 接受 start 意图并异步执行；已有活动 Turn 时抛 `TURN_ALREADY_RUNNING`。 */
   start(input: WebTurnStartRequest): { turnId: string };
+  /** 在取得执行权后冻结重发来源，准备失败释放执行权。 */
+  startPrepared?(input:WebTurnStartRequest,prepare:()=>Promise<void>):Promise<{turnId:string}>;
   /** 接受 continue 意图并异步执行；同一 Session 已有执行时拒绝。 */
   continue(input: WebTurnContinueRequest): { turnId: string };
   /** 取消本宿主持有的执行；返回是否实际发出了 abort。 */
   cancel(input: { sessionId: string; turnId: string }): boolean;
+  /** 精确绑定当前执行段的无图暂停引导，由执行宿主核对消费和落盘事实。 */
+  requestPromptStop?(sessionId:string,turnId:string,requestId:string,content:string,afterRecord:boolean): boolean;
+  /** 投递失败时仅撤回尚未消费的原暂停意图。 */
+  discardPromptStop?(turnId:string,requestId:string):void;
+  /** 移除期间阻止新的执行和队列领取。 */
+  suspendStarts?(suspended:boolean):void;
   /** 只读查询 Turn 的宿主侧状态；未知 Turn 返回 undefined。 */
   status(turnId: string): WebTurnRecord | undefined;
   /** 等待宿主完成该 Turn 的持久化；超时返回 false，不改变执行。 */
@@ -84,6 +95,8 @@ export interface WebTurnHost {
   recordThreadPrompt(input: { sessionId: string; content: string; fromThreadId: string; messageId: string; handoffDisplay?: { title: string; instruction: string; summary: string } }): Promise<void>;
   /** 宿主驱动的 Turn 收尾后按持久事件补齐展示消息与来源 Prompt。 */
   recordSettledTurn(input: { sessionId: string; turnId: string }): Promise<void>;
+  /** Runner 释放原执行权后，成功回合可领取浏览器已提交的下一条排队输入。 */
+  drainThreadQueue(input: { sessionId: string; turnId: string }): Promise<void>;
 }
 
 /** 终态事件类型；与 Web SSE 客户端约定一致。 */
@@ -94,6 +107,20 @@ export function isTerminalTurnEvent(type: string): boolean {
   return TERMINAL_EVENT_TYPES.includes(type);
 }
 
+/** 只有原回合的活动 Job 全部确认停止才可报告停止。 */
+export async function stopTurnJobs(runtime:AgentRuntime,ports:RuntimePorts,sessionId:string,turnId:string){
+  const session=await runtime.sessions.get(sessionId);
+  const project=session?.projectId ? await runtime.projects.get(session.projectId) : undefined;
+  const rows=(await ports.jobStore.listBySession(sessionId)).filter(function active(j){return j.turnId===turnId && ["starting","running","stopping"].includes(j.status);});
+  if(!rows.length)return;
+  if(!project?.workspaceRoot)throw new Error("WORK_STOP_PENDING");
+  const jobs=runtime.jobs.forSession({workspaceId:project.workspaceRoot,sessionId});
+  for(const job of rows){
+    await jobs.stop({jobId:job.id,source:"host"});
+    if(["starting","running","stopping"].includes((await jobs.read({jobId:job.id})).job.status))throw new Error("WORK_STOP_PENDING");
+  }
+}
+
 /** 创建普通 Work 执行宿主；构造只建立内存索引，不启动任何轮询。 */
 export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHost {
   const runtime = options.runtime;
@@ -101,6 +128,8 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
   const prepareQueuedTurn = options.prepareQueuedTurn;
   const records = new Map<string, WebTurnRecord>();
   const controllers = new Map<string, AbortController>();
+  let suspended=false;
+  const pauses = new Map<string,{requestId:string;content:string;afterRecord:boolean;consumed?:boolean;written?:boolean}>();
   const activeSessions = new Set<string>();
   let registerExecution: ((input: { threadId: string; turnId: string; cancel(): void }) => { activate(): void; release(): void }) | undefined;
 
@@ -120,7 +149,7 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
 
   /** 同一 Session 只允许本宿主一个执行；跨宿主双启动仍由 Core 单 Session lease 拒绝。 */
   function claimSession(sessionId: string): void {
-    if (activeSessions.has(sessionId)) throw Object.assign(new Error("TURN_ALREADY_RUNNING"), { code: "TURN_ALREADY_RUNNING" });
+    if (suspended || activeSessions.has(sessionId)) throw Object.assign(new Error("TURN_ALREADY_RUNNING"), { code: "TURN_ALREADY_RUNNING" });
     activeSessions.add(sessionId);
   }
 
@@ -162,6 +191,23 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
         // 事件由取得 lease 的执行协调器发出；终态之后不能再控制该执行段。
         if (isTerminalTurnEvent(event.type) || event.type === "question_required" || event.type === "approval_required") input.owner?.release();
         else input.owner?.activate();
+        const pause = pauses.get(turnId);
+        if (pause?.afterRecord && event.type === "input_consumed") {
+          const inputs=await runtime.inbox.list({sessionId});
+          pause.consumed=inputs.some(function matches(row){return row.inputId===event.inputId && row.turnId===turnId && row.clientMessageId===pause.requestId;}) || pause.consumed;
+        }
+        if (pause?.consumed && event.type==="tool_result" && event.result.status==="success" && ["edit_file","write_file"].includes(event.toolName)) {
+          const mutations=await ports.fileMutationStore.listBySession(sessionId);
+          if(mutations.some(function requested(m){return m.turnId===turnId && m.toolCallId===event.callId && m.status==="applied" && !m.undoneBy && (pause.content.includes(m.path) || pause.content.includes("小本本") && /(?:^|[\\/])Runbook[^/\\]*\.md$/i.test(m.path) || pause.content.includes("台账") && /(?:台账|ledger)/i.test(m.path));})){
+            pause.written=true;
+            controller.abort();
+          }
+        }
+        if(event.type==="turn_interrupted"){
+          const fact=await runtime.turns.getExecutionState({sessionId,turnId});
+          const record=records.get(turnId);
+          if(record && fact?.turnId===turnId)record.interruptedSeq=fact.lastSeq;
+        }
         projection = applyEvent(projection, event);
         if (event.type === "context_compacted") {
           const history = await getSessionMessages(runtime, sessionId);
@@ -203,15 +249,33 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
           if (meta.title.startsWith("新对话")) await updateSessionTitle(runtime, sessionId, terminalAssistantContent.slice(0, 20) || "Agent 对话");
         }
       }
-      settle(turnId, terminalFailure);
+      if (!pauses.has(turnId)) settle(turnId, terminalFailure);
     } catch (error) {
       const failure = toWebTurnFailure(error, undefined, { failureStage: "web_stream" });
       // 用户主动停止不写失败回答；其他启动/执行异常保留可解释的安全失败提示。
       if (!controller.signal.aborted) {
         await persistAssistantMessage(runtime, sessionId, turnId, projection, projection.answer.trim(), failure).catch(() => undefined);
       }
-      settle(turnId, failure);
+      if (!pauses.has(turnId)) settle(turnId, failure);
     } finally {
+      const pause=pauses.get(turnId);
+      pauses.delete(turnId);
+      if(pause){
+        completedSuccessfully=false;
+        try {
+          const fact=await runtime.turns.getExecutionState({sessionId,turnId});
+          let summary="停止结果尚未确认";
+          if(pause.afterRecord && !pause.written)summary="指定记录的写入尚未确认";
+          else if(fact?.turnId===turnId && fact.execution==="inactive" && !fact.waiting && (fact.result==="interrupted" || pause.written && fact.result==="completed")){
+            await stopTurnJobs(runtime,ports,sessionId,turnId);
+            summary="任务已停止（暂停指令）";
+          }
+          if(!pause.afterRecord)await appendMessage(runtime,sessionId,{role:"user",content:pause.content,clientRecordId:"stop:"+pause.requestId});
+          await appendMessage(runtime,sessionId,{role:"assistant",content:summary,clientRecordId:"stop-result:"+turnId+":"+pause.requestId});
+        } catch {
+          await appendMessage(runtime,sessionId,{role:"assistant",content:"停止结果尚未确认",clientRecordId:"stop-result:"+turnId+":"+pause.requestId}).catch(function unavailable(){});
+        } finally { settle(turnId,terminalFailure); }
+      }
       input.owner?.release();
       activeSessions.delete(sessionId);
       input.start?.onSettled?.();
@@ -247,6 +311,7 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
     start?: WebTurnStartRequest;
     continuation?: WebTurnContinueRequest;
   }): { turnId: string } {
+    if(suspended)throw new Error("WORKSPACE_REMOVING");
     const controller = new AbortController();
     const owner = registerExecution?.({ threadId: input.sessionId, turnId: input.turnId, cancel: function cancelOwnedExecution() { controller.abort(); } });
     controllers.set(input.turnId, controller);
@@ -315,17 +380,17 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
     const inputs = await runtime.inbox.list({ sessionId });
     for (const inputId of consumed) {
       const input = inputs.find(function match(item) { return item.inputId === inputId; });
-      if (!input || input.origin?.kind !== "thread") continue;
+      if (input?.origin?.kind !== "thread" || (input.turnId && input.turnId !== turnId)) continue;
       const clientRecordId = `input:${inputId}`;
       if (await hasRecordedMessage(sessionId, clientRecordId)) continue;
       await appendMessage(runtime, sessionId, {
         role: "user",
+        turnId,
         content: input.content,
         origin: { kind: "thread", threadId: input.origin.threadId },
         clientRecordId,
       });
     }
-    void turnId;
   }
 
   return {
@@ -334,6 +399,14 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
       return launch({ sessionId: input.sessionId, turnId: input.turnId, mode: "start", start: input });
     },
 
+    async startPrepared(input,prepare){
+      claimSession(input.sessionId);
+      try{
+        if(suspended)throw new Error("WORKSPACE_REMOVING");
+        await prepare();
+        return startExecution({sessionId:input.sessionId,turnId:input.turnId,mode:"start",start:input});
+      }catch(error){activeSessions.delete(input.sessionId);throw error;}
+    },
     continue(input) {
       return launch({ sessionId: input.sessionId, turnId: input.turnId, mode: "continue", continuation: input });
     },
@@ -346,6 +419,20 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
       return true;
     },
 
+    requestPromptStop(sessionId,turnId,requestId,content,afterRecord){
+      const controller=controllers.get(turnId);
+      if(!controller || controller.signal.aborted || records.get(turnId)?.sessionId!==sessionId || pauses.has(turnId))return false;
+      records.get(turnId)!.promptStop=true;
+      pauses.set(turnId,{requestId,content,afterRecord});
+      if(!afterRecord)controller.abort();
+      return true;
+    },
+
+    discardPromptStop(turnId,requestId){
+      const pause=pauses.get(turnId);
+      if(pause?.requestId===requestId && !pause.consumed){pauses.delete(turnId);const record=records.get(turnId);if(record)delete record.promptStop;}
+    },
+    suspendStarts(value){suspended=value;},
     status(turnId) {
       return records.get(turnId);
     },
@@ -380,9 +467,8 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
     async recordSettledTurn(input) {
       const envelopes = await readTurnEvents(input.sessionId, input.turnId);
       if (!envelopes.length) return;
-      const messages = await getSessionMessages(runtime, input.sessionId);
-      // 已被本宿主或之前的收尾投影写过的 Turn 不重复写气泡。
-      if (messages.some(function assistant(message) { return message.role === "assistant" && message.turnId === input.turnId; })) return;
+      const session = await runtime.sessions.get(input.sessionId);
+      const previous = session?.presentation?.messages.find(function assistant(message) { return message.role === "assistant" && message.turnId === input.turnId; });
       const projection = projectEvents(envelopes);
       const terminalFailure = envelopes
         .map(function eventOf(envelope) { return envelope.event; })
@@ -393,17 +479,29 @@ export function createWebTurnHost(options: CreateWebTurnHostOptions): WebTurnHos
           failureStage: (terminalFailure as { failureStage?: unknown }).failureStage,
         })
         : undefined;
-      await appendMessage(runtime, input.sessionId, {
-        role: "assistant",
+      const answer = {
+        role: "assistant" as const,
         turnId: input.turnId,
         content: projection.answer.trim(),
-        ...(failure ? { failure } : {}),
+        failure,
         sources: projection.sources.length ? projection.sources : undefined,
         editDiffs: projection.editDiffs.length ? projection.editDiffs : undefined,
         processSteps: projection.processSteps.length ? projection.processSteps : undefined,
         turnSegments: projection.turnSegments.length ? projection.turnSegments : undefined,
-      });
+      };
+      // 恢复写回同一条助手投影，保留消息身份和创建时间。
+      if (session && previous) {
+        Object.assign(previous, answer);
+        await runtime.sessions.save(session);
+      } else {
+        await appendMessage(runtime, input.sessionId, answer);
+      }
       await recordConsumedThreadInputs(input.sessionId, input.turnId, envelopes);
+    },
+
+    async drainThreadQueue({ sessionId, turnId }) {
+      const [latest, checkpoint] = await Promise.all([ports.turnStore.getLatest(sessionId), ports.checkpointStore.getLatest(sessionId)]);
+      if (latest?.id === turnId && latest.status === "completed" && checkpoint?.turnId === turnId && checkpoint.status === "completed") await drainQueuedTurn(sessionId);
     },
   };
 }

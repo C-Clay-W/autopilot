@@ -1,7 +1,13 @@
 /** Work TurnHost 契约：POST 只提交意图、执行与页面无关、取消与收尾投影都有持久事实。 */
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { createAgentRuntime, createMemoryPorts } from "@autopilot-agent/core";
 import type { AgentEvent, AgentEventEnvelope, ModelSampler, RuntimePorts } from "@autopilot-agent/core";
+import {GET as readTurnState} from "@/app/api/workspaces/[workspaceId]/sessions/[sessionId]/turn-state/route";
+import {setWebWorkspaceHostForTest} from "@/lib/workspace-host/web-workspace-server";
+import type {WebWorkspaceHost} from "@/lib/workspace-host/web-workspace-host";
 import { getSessionMessages } from "@/lib/session-store";
 import { createWebTurnHost } from "@/lib/workspace-host/web-turn-host";
 import { createWebTurnStream } from "@/lib/workspace-host/web-turn-stream";
@@ -157,6 +163,76 @@ describe("Web TurnHost 执行", function webTurnHostContract() {
     // 被取消的 Turn 不写失败回答；执行在页面断开后仍由宿主收口。
     const messages = await getSessionMessages(f.runtime, session.id);
     expect(messages.some(function assistant(message) { return message.role === "assistant" && message.content === "太慢"; })).toBe(false);
+  });
+
+  it("R2 只返回原宿主最新手停回合的继续资格",async function confirmedRecovery(){
+    const f=setup(slowSampler(350)),s=await f.runtime.sessions.create({title:"isolated"});
+    let owner:typeof f.host|undefined=f.host;
+    setWebWorkspaceHostForTest({async getContext(){return {runtime:f.runtime,projectId:s.projectId,turnHost:owner,compositionRoot:{getRuntimePorts(){return f.ports;}}};}} as unknown as WebWorkspaceHost);
+    async function state(){
+      const res=await readTurnState(new Request("http://localhost/api/workspaces/p/sessions/"+s.id+"/turn-state?turnId=T"),{params:Promise.resolve({workspaceId:"p",sessionId:s.id})});
+      return res.json();
+    }
+    try{
+      f.host.start({sessionId:s.id,turnId:"T",content:"执行"});
+      await waitFor(async function active(){return (await f.ports.checkpointStore.getLatest(s.id))?.status==="running";});
+      f.host.cancel({sessionId:s.id,turnId:"T"});
+      expect(await f.host.waitSettled("T")).toBe(true);
+      expect(await state()).toMatchObject({turnId:"T",cancellation:"confirmed",canContinue:true});
+      owner=undefined;
+      expect((await state()).canContinue).toBe(false);
+      owner={...f.host,status(id){const record=f.host.status(id);return record && {...record,interruptedSeq:record.interruptedSeq!-1};}};
+      expect((await state()).canContinue).toBe(false);
+      owner=f.host;
+      f.host.start({sessionId:s.id,turnId:"new",content:"替代回合"});
+      await f.host.waitSettled("new");
+      expect((await state()).canContinue).toBe(false);
+    }finally{setWebWorkspaceHostForTest(undefined);}
+  });
+
+  it("暂停引导只停止原执行段并记录来源，队列保留",async function promptStop(){
+    let sampling=false;
+    const f=setupWithQueue(interruptThenAnswerSampler(function start(){sampling=true;}));
+    const session=await f.runtime.sessions.create({title:"暂停测试"});
+    f.host.start({sessionId:session.id,turnId:"pause-turn",content:"运行"});
+    expect(await waitFor(async function active(){return sampling;})).toBe(true);
+    await f.runtime.inbox.post({sessionId:session.id,clientMessageId:"next",delivery:"queue",content:"下一项",attachments:[],selectedSkills:[]});
+    expect(f.host.requestPromptStop!("other","pause-turn","prompt","先暂停",false)).toBe(false);
+    expect(f.host.requestPromptStop!(session.id,"pause-turn","prompt","先暂停",false)).toBe(true);
+    expect(await f.host.waitSettled("pause-turn",5000)).toBe(true);
+    const messages=await getSessionMessages(f.runtime,session.id);
+    expect(messages.map(function content(m){return m.content;})).toContain("任务已停止（暂停指令）");
+    expect((await f.runtime.inbox.list({sessionId:session.id}))[0].status).toBe("pending");
+  });
+
+  it("指定记录暂停等待本人引导消费和目标文件写入，再停止采样",async function stopAfterWrite(){
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),"ap-web-pause-"));
+    const ports=createMemoryPorts(root);
+    let unblock!:()=>void, samples=0;
+    const gate=new Promise<void>(function hold(resolve){unblock=resolve;});
+    const runtime=createAgentRuntime({ports,defaultRunConfig:{workspaceRoot:root,workspaceTrusted:true,permissionMode:"auto_approve",modelSampler:{
+      async sample(){
+        samples++;
+        if(samples===1)await gate;
+        if(samples>2)return {content:"未停止",toolCalls:[],reasoningSummary:"",finishReason:"stop"};
+        const file=samples===1?"other.md":"Runbook.md";
+        return {content:"",toolCalls:[{id:"write-"+samples,name:"write_file",input:{path:file,content:"记录完成"}}],reasoningSummary:"",finishReason:"tool_calls"};
+      },
+    }}});
+    const session=await runtime.sessions.create({}),turnId="finish-write";
+    const host=createWebTurnHost({ports,runtime});
+    const content="暂停，先把进展记录到小本本 Runbook.md";
+    try{
+      host.start({sessionId:session.id,turnId,content:"记录进展"});
+      expect(await waitFor(async function active(){return samples===1;})).toBe(true);
+      expect(host.requestPromptStop!(session.id,turnId,"finish",content,true)).toBe(true);
+      await runtime.turns.steer({sessionId:session.id,turnId,clientMessageId:"finish",content,delivery:"steer"});
+      unblock();
+      expect(await host.waitSettled(turnId,5000)).toBe(true);
+      expect(await fs.readFile(path.join(root,"Runbook.md"),"utf8")).toBe("记录完成");
+      expect(samples).toBe(2);
+      expect((await getSessionMessages(runtime,session.id)).map(function text(m){return m.content;})).toContain("任务已停止（暂停指令）");
+    }finally{unblock();await fs.rm(root,{recursive:true,force:true});}
   });
 
   it("等待回答的 Turn 在同一宿主内用原 turnId 继续，并拒绝并发 continue", async function resumesPausedTurn() {

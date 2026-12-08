@@ -56,7 +56,7 @@ test("browser host isolates manual and agent partitions, tracks pages and destro
   const require = createRequire(__filename); const modulePath = require.resolve("electron");
   const old = require.cache[modulePath];
   require.cache[modulePath] = { id: modulePath, filename: modulePath, loaded: true, exports: electron } as NodeModule;
-  const { BrowserHost } = require("../src/browser-host") as typeof import("../src/browser-host");
+  const { BrowserHost } = require("../src/main/browser/browser-host") as typeof import("../src/main/browser/browser-host");
   const host = new BrowserHost("unused");
   const children = new Set<View>();
   host.bind({ isDestroyed: function destroyed() { return false; }, getContentSize: function size() { return [1200, 800]; }, contentView: { addChildView: function add(view: View) { children.add(view); }, removeChildView: function remove(view: View) { children.delete(view); } } } as unknown as Electron.BrowserWindow);

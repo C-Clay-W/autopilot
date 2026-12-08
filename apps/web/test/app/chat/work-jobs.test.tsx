@@ -135,6 +135,21 @@ describe("Work Jobs", function suite() {
     controller.dispose();
   });
 
+  it("短回合结束后复查在途列表，发现轮询间新建的 Job", async function reconcilesAtTurnEnd() {
+    let finishInitial!: (response: Response) => void;
+    const fetchImpl = vi.fn(async function respond() {
+      if (fetchImpl.mock.calls.length === 1) return new Promise<Response>(function wait(resolve) { finishInitial = resolve; });
+      return Response.json({ jobs: [runningJob] });
+    });
+    const controller = createWorkJobController({ workspaceId: "w", sessionId: "child", fetchImpl });
+    controller.setActive(true, true);
+    controller.setActive(true, false);
+    finishInitial(Response.json({ jobs: [] }));
+    await vi.waitFor(function listed() { expect(controller.getSnapshot().jobs).toEqual([runningJob]); });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+
   it("活动日志按安全 cursor 增量读取，reset 时替换旧窗口且停止失败保留详情", async function handlesCursorResetAndStopFailure() {
     const timers: Array<{ callback: () => void; delay: number; cleared: boolean }> = [];
     const responses = [
@@ -168,30 +183,74 @@ describe("Work Jobs", function suite() {
     expect(String(fetchMock.mock.calls[2]?.[0])).toContain("stdoutCursor=cursor_1");
 
     await controller.stop("job_safe_1");
-    expect(controller.getSnapshot().detailError).toBe("后台任务停止失败");
+    expect(controller.getSnapshot().stopError).toEqual({ jobId: "job_safe_1", message: "后台任务停止失败" });
     expect(controller.getSnapshot().stoppingJobId).toBeUndefined();
     controller.dispose();
     expect(timers.filter(function liveTimer(timer) { return !timer.cleared; })).toHaveLength(0);
   });
 
   it("列表和详情使用状态文字、有限滚动与目标行停止，不显示原始命令字段", function rendersAccessiblePanel() {
+    const selected = createRead("safe out", "cursor_1");
+    selected.output.stderr.text = "safe err";
+    selected.output.stdout.gap = true;
+    selected.job = { ...runningJob, exitCode: 0 };
     const snapshot = {
       state: "ready" as const,
       jobs: [runningJob],
       selectedJobId: runningJob.jobId,
-      selected: createRead("safe output", "cursor_1"),
+      selected,
     };
-    const markup = renderToStaticMarkup(<WorkJobsPanel snapshot={snapshot} onRefresh={vi.fn()} onLoadMore={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onStop={vi.fn()} />);
+    const markup = renderToStaticMarkup(<WorkJobsPanel open snapshot={snapshot} onToggle={vi.fn()} onRefresh={vi.fn()} onLoadMore={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onStop={vi.fn()} />);
 
-    expect(markup).toContain("后台任务 · 1 个运行中");
-    expect(markup).toContain('role="dialog"');
-    expect(markup).toContain("关闭窗口不会停止任务");
+    expect(markup).toContain("后台任务 · 1");
+    expect(markup).toContain('aria-expanded="true"');
+    expect(markup).toContain("Job job_safe_1");
     expect(markup).toContain("运行中");
-    expect(markup).toContain("停止任务");
-    expect(markup).toContain("max-w-4xl");
-    expect(markup).toContain("safe output");
+    expect(markup).toContain("停止此 Job");
+    expect(markup).toContain("[overflow-wrap:anywhere]");
+    expect(markup).toContain("safe out\nsafe err");
+    expect(markup).toContain("退出码 0");
+    expect(markup).toContain("日志存在缺口");
     expect(markup).not.toContain("program");
     expect(markup).not.toContain("C:/private");
+  });
+
+  it("默认只展开列表，未选任务、外部 owner 与空态保留可用入口", function showsListBeforeSelecting() {
+    const props = { open: true, onToggle: vi.fn(), onRefresh: vi.fn(), onLoadMore: vi.fn(), onOpen: vi.fn(), onClose: vi.fn(), onStop: vi.fn() };
+    const foreign = { ...runningJob, canStop: false, controlState: "foreign_owner" as const };
+    const markup = renderToStaticMarkup(<WorkJobsPanel {...props} snapshot={{ state: "ready", jobs: [foreign] }} />);
+    expect(markup).toContain("查看输出");
+    expect(markup).not.toContain("停止此 Job");
+    expect(markup).not.toContain("合并输出");
+    expect(renderToStaticMarkup(<WorkJobsPanel {...props} snapshot={{ state: "ready", jobs: [] }} />)).toContain("没有后台任务记录");
+  });
+
+  it("切换详情和关闭列表不会误停任务，停止只发给精确有权的 Job", async function keepsStopScopedDuringClose() {
+    let finishStop!: (response: Response) => void;
+    const foreign = { ...runningJob, jobId: "other", canStop: false, controlState: "foreign_owner" as const };
+    const fetchImpl = vi.fn(async function response(input: RequestInfo | URL, options?: RequestInit) {
+      const url = String(input);
+      if (options?.method === "POST") return new Promise<Response>(function stop(resolve) { finishStop = resolve; });
+      if (url.includes("/output")) {
+        const selected = url.includes("/other/") ? foreign : runningJob;
+        return Response.json({ ...createRead(selected.jobId, "cursor"), job: selected });
+      }
+      return Response.json({ jobs: [runningJob, foreign] });
+    });
+    const controller = createWorkJobController({ workspaceId: "w", sessionId: "child", fetchImpl });
+    controller.setActive(true, false);
+    await flush();
+    await controller.stop(foreign.jobId);
+    await controller.open(runningJob.jobId);
+    const stopping = controller.stop(runningJob.jobId);
+    controller.close();
+    await controller.open(foreign.jobId);
+    finishStop(Response.json({ job: { ...runningJob, status: "stopped", canStop: false, revision: 2 } }));
+    await stopping;
+    expect(fetchImpl.mock.calls.filter(function post([, request]) { return request?.method === "POST"; }).map(function url([target]) { return String(target); })).toEqual(["/api/workspaces/w/sessions/child/jobs/job_safe_1/stop"]);
+    expect(controller.getSnapshot().selected?.job.jobId).toBe(foreign.jobId);
+    expect(controller.getSnapshot().jobs[0]?.status).toBe("stopped");
+    controller.dispose();
   });
 
   it("安全 Job 入口位于最终回答之后、Turn Summary 之前，Chat 不显示入口", function ordersResultEntry() {
@@ -210,9 +269,11 @@ describe("Work Jobs", function suite() {
     const common = { state, turnId: "turn-a", showThinking: false, onOpenBackgroundJob: vi.fn(), onApprovalDecision: vi.fn(), onUserQuestionSubmit: vi.fn(async function submit() {}), onUserQuestionCancel: vi.fn() };
     const work = renderToStaticMarkup(<TurnPresentation {...common} productMode="work" />);
     const chat = renderToStaticMarkup(<TurnPresentation {...common} productMode="chat" />);
+    const readOnlyWork = renderToStaticMarkup(<TurnPresentation {...common} productMode="work" readOnly />);
 
     expect(work.indexOf("后台任务已经启动")).toBeLessThan(work.indexOf("查看后台任务"));
     expect(work.indexOf("查看后台任务")).toBeLessThan(work.indexOf("Turn Summary"));
     expect(chat).not.toContain("查看后台任务");
+    expect(readOnlyWork).not.toContain("查看后台任务");
   });
 });

@@ -36,8 +36,12 @@ export interface NodeThreadRunnerOptions {
    * 回调失败不回滚已领取的投递，也不改写消息事实。
    */
   onTurnStarted?: (input: { threadId: string; turnId: string; prompt: NodeThreadRunnerPrompt }) => Promise<void> | void;
-  /** Turn 收尾后的宿主投影回调；宿主据持久事件补齐展示消息，不参与交付记账。 */
+  /** 原 Turn 已重新取得执行权，通知宿主恢复其本地活动投影。 */
+  onTurnResumed?: (input: {threadId:string;turnId:string}) => Promise<void> | void;
+  /** Turn 收尾后的宿主投影回调；不参与交付记账。 */
   onTurnSettled?: (input: { threadId: string; turnId: string }) => Promise<void> | void;
+  /** 释放原 Runner 执行记录后通知宿主，供宿主接续自己的排队输入。 */
+  onTurnReleased?: (input: { threadId: string; turnId: string }) => Promise<void> | void;
 }
 
 /** 停机报告；未确认项必须显式列出，不能假定已停止。 */
@@ -197,19 +201,24 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
       }
       const record: ActiveDelivery = { threadId: intent.threadId, turnId: intent.expectedTurnId, groupId: intent.groupId, messageId: "", cancelled: false, task: Promise.resolve() };
       active.set(intent.threadId, record);
-      record.task = continueOriginal().finally(function settled() { if (active.get(intent.threadId) === record) active.delete(intent.threadId); kick(); });
+      record.task = continueOriginal().finally(function settled() { return releaseDeliveryTurn(record); });
       /** 消费既有 Core continuation；不覆写配置、不代替原工具审批、不启动新任务。 */
       async function continueOriginal(): Promise<void> {
         let started = false;
         try {
           for await (const event of options.runtime.turns.continue({ sessionId: intent.threadId, turnId: intent.expectedTurnId })) {
-            if (event.type === "turn_started") { started = true; record.ready = true; }
+            if (event.type === "turn_started" && !started) {
+              started=true; record.ready=true;
+              await publishObservation(record, "turn_started");
+              try { await options.onTurnResumed?.({threadId:record.threadId,turnId:record.turnId}); }
+              catch(error){options.onError?.(error);}
+            }
             if (["turn_completed", "turn_failed", "turn_limit_reached", "turn_interrupted", "question_required", "approval_required"].includes(event.type)) record.ready = false;
           }
         } catch (error) {
           if (!started) await delivery.rejectResume(intent);
           options.onError?.(error);
-        } finally { await notifySettled(record); }
+        } finally { if(started)await notifySettled(record); }
       }
     }
   }
@@ -221,7 +230,7 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
       if (!await delivery.claimInteractionContinuation(intent)) continue;
       const record: ActiveDelivery = { threadId: intent.threadId, turnId: intent.expectedTurnId, groupId: intent.groupId, messageId: "", cancelled: false, task: Promise.resolve() };
       active.set(intent.threadId, record);
-      record.task = continueInteraction().finally(function settled() { if (active.get(intent.threadId) === record) active.delete(intent.threadId); kick(); }).catch(function report(error) { options.onError?.(error); });
+      record.task = continueInteraction().finally(function settled() { return releaseDeliveryTurn(record); }).catch(function report(error) { options.onError?.(error); });
       /** 读取唯一持久决定，不接受客户端重传工具输入或答案。 */
       async function continueInteraction(): Promise<void> {
         const beat = setInterval(function heartbeat() { delivery.settleInteractionContinuation({ groupId: intent.groupId, controlId: intent.controlId }).catch(function failed(error) { options.onError?.(error); }); }, heartbeatMs);
@@ -233,7 +242,7 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
           if (stopped || record.cancelled) { await delivery.settleInteractionContinuation({ ...intent, status: "pending" }); return; }
           stage = "continue";
           for await (const event of options.runtime.turns.continue({ sessionId: intent.threadId, turnId: intent.expectedTurnId, requestId: intent.requestId, ...(decision ? { approval: { approvalId: decision.approvalId, decision: decision.decision === "deny" ? "deny" as const : "allow" as const } } : {}) })) {
-            if (event.type === "turn_started") { started = true; stage = "after_started"; record.ready = true; await delivery.settleInteractionContinuation({ ...intent, status: "executing" }); }
+            if (event.type === "turn_started") { started = true; stage = "after_started"; record.ready = true; await delivery.settleInteractionContinuation({ ...intent, status: "executing" }); await publishObservation(record, "turn_started"); }
             if (["turn_completed", "turn_failed", "turn_limit_reached", "turn_interrupted", "question_required", "approval_required"].includes(event.type)) record.ready = false;
           }
           await notifySettled(record);
@@ -265,11 +274,18 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
       return;
     }
     const record: ActiveDelivery = { threadId, turnId, groupId: item.groupId, messageId: item.delivery.messageId, cancelled: false, task: Promise.resolve() };
-    record.task = runDelivery(item, record).catch(function ignore() { /* 单条失败已在存储中记账 */ }).finally(function finish() {
-      if (active.get(threadId) === record) active.delete(threadId);
-      kick();
-    });
+    record.task = runDelivery(item, record).catch(function ignore() { /* 单条失败已在存储中记账 */ }).finally(function finish() { return releaseDeliveryTurn(record); });
     active.set(threadId, record);
+  }
+
+  /** 原执行记录释放后才允许宿主接续下一条，旧回调不能触碰后来占位的执行。 */
+  async function releaseDeliveryTurn(record: ActiveDelivery): Promise<void> {
+    if (active.get(record.threadId) === record) {
+      active.delete(record.threadId);
+      try { if (!stopped && !record.cancelled) await options.onTurnReleased?.({ threadId: record.threadId, turnId: record.turnId }); }
+      catch (error) { options.onError?.(error); }
+    }
+    kick();
   }
 
   /** 启动前的宿主投影失败只观测；已领取的投递和消息事实不受影响。 */
@@ -286,11 +302,17 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
     }
   }
 
+  /** 提醒 Web 目录刷新真实状态，观察写入失败不影响 Turn 或交付。 */
+  async function publishObservation(record: ActiveDelivery, kind: "turn_started" | "turn_settled"): Promise<void> {
+    try { await delivery.recordTurnObservation({ groupId: record.groupId, threadId: record.threadId, turnId: record.turnId, kind }); }
+    catch (error) { options.onError?.(error); }
+  }
+
   /** 收尾后的宿主投影失败不影响交付记账；展示可由下一次 History 读取补齐。 */
   async function notifySettled(record: ActiveDelivery): Promise<void> {
-    if (!options.onTurnSettled) return;
-    try { await options.onTurnSettled({ threadId: record.threadId, turnId: record.turnId }); }
+    try { await options.onTurnSettled?.({ threadId: record.threadId, turnId: record.turnId }); }
     catch (error) { options.onError?.(error); }
+    await publishObservation(record, "turn_settled");
   }
 
   /** 消费完整 Turn 流后再确认交付；预留 Turn 已存在时只回填，不重复启动。 */
@@ -324,6 +346,7 @@ export function createNodeThreadRunner(options: NodeThreadRunnerOptions): NodeTh
         // 首个事件表明本执行已取得 lease；终态或等待之后不再接收控制。
         if (["turn_completed", "turn_failed", "turn_limit_reached", "turn_interrupted", "question_required", "approval_required"].includes(event.type)) controlEnded = true;
         record.ready = !controlEnded;
+        if (event.type === "turn_started") await publishObservation(record, "turn_started");
         if (record.cancelled) break;
       }
     } catch (error) {

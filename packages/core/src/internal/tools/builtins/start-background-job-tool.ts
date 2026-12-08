@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { normalizeJobServiceUrl } from "../../../runtime/domain/job-service-url";
+import {resolveLocalCommand,checkedLocalCommand,localCommandFacts,localCommandReason} from "../permissions/full-access-command";
 import { decideCommandPermission, normalizeProgramName } from "../permissions/command-policy";
 import { createToolError } from "../tool-error";
 import type { JobService } from "../../../runtime/application/job-service";
@@ -36,6 +37,7 @@ export function createStartBackgroundJobTool(input: { jobs: JobService; workspac
     metadata: { effect: "dynamic", destructive: false, concurrency: { max: 4, resourceKey: "workspace:background-job" }, retry: { safe: false }, timeout: { defaultMs: 10_000, maxMs: 10_000 } },
     async createActionFacts(value, context) {
       const result = decideCommandPermission(value.program, value.args);
+      const local=result.risk==="unknown"?await resolveLocalCommand(value,context):undefined;
       const target = await resolveExternalExecutionTarget(context.workspaceRoot, value);
       return {
         toolName: "start_background_job",
@@ -49,7 +51,8 @@ export function createStartBackgroundJobTool(input: { jobs: JobService; workspac
         hardDenyReason: result.decision === "deny" ? result.reason : undefined,
         requiresApproval: result.decision !== "deny",
         requireSingleApproval: result.requireSingleApproval ?? (target && result.risk === "unknown" && context.permissionMode !== "ask" ? true : undefined),
-        approval: { reason: target ? "后台命令请求修改一个工作区外精确文件，需要明确用户授权" : result.reason, preview: { program: value.program, args: value.args, cwd: value.cwd, background: true, ...(value.serviceUrl ? { serviceUrl: value.serviceUrl } : {}), ...(target ? { externalWriteTarget: externalExecutionTargetLabel(target), operation: "write" } : {}) } },
+        ...localCommandFacts(local),
+        approval: { reason: local ? localCommandReason(local) : target ? "后台命令请求修改一个工作区外精确文件，需要明确用户授权" : result.reason, preview: { program: value.program, args: value.args, cwd: value.cwd, background: true, ...(value.serviceUrl ? { serviceUrl: value.serviceUrl } : {}), ...(target ? { externalWriteTarget: externalExecutionTargetLabel(target), operation: "write" } : {}) } },
       };
     },
     /** PolicyEngine 放行且沙箱范围已解析后才调用 JobService，防止后台路径绕开命令策略或沙箱。 */
@@ -59,10 +62,11 @@ export function createStartBackgroundJobTool(input: { jobs: JobService; workspac
       if (!sandbox) throw createToolError(SANDBOX_ERROR_CODES.UNAVAILABLE, "沙箱未就绪，无法提供已隔离执行，后台 Job 未启动");
       // Talk-Plan1022 S2：把 S1 审批链核验后的执行范围原样贯穿 JobService——沙箱形态携带 port，
       // 宿主形态（Windows 宿主执行）无 port、由 JobService 以受信解析 spawn 并在摘要标记 execution:"host"。
+      const local=await checkedLocalCommand(value,context);
       await claimExternalWriteCapability("start_background_job", value, context);
       let job: Job;
       try {
-        job = await input.jobs.start({ ...input, ...value, toolCallId: context.toolCallId, signal: context.signal, sandbox });
+        job = await input.jobs.start({ ...input, ...value, ...(local?{program:local.program,args:local.args,cwd:local.cwd}:{}), toolCallId: context.toolCallId, signal: context.signal, sandbox });
       } catch (error) {
         // JobService 透出的稳定沙箱错误码必须原样投影为工具错误码，不得降级为通用执行失败。
         if (error instanceof SandboxPortError) throw createToolError(error.code, error.message);

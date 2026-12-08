@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { request as httpRequest, type ClientRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { BrowserServer } from "../src/browser-server";
-import { BrowserAccess } from "../src/browser-access";
+import { BrowserServer } from "../src/main/browser/browser-server";
+import { BrowserAccess } from "../src/main/browser/browser-access";
 
 test("browser transport rejects role spoofing, changed/replayed permits and ended turns", async function transport() {
   const executed: string[] = [];

@@ -32,7 +32,9 @@ export async function runCliTui(options: RunCliTuiOptions): Promise<RunCliTuiRes
   const terminalSizeSource = desktopResize.source;
   const resizeHost = getWindowsTuiResizeHost(options.streams.stdout.isTTY, env);
   const replayOnWidthChange = resizeHost === "external" && renderMode === "inline" && !screenReader;
-  const renderStdout = createTuiRenderStdout(options.streams.stdout, readTuiTerminalSize(terminalSizeSource), resizeHost !== undefined, desktopResize.written, replayOnWidthChange);
+  /** 每个会话界面有独立的 Ink 静态回放缓存和旧帧尺寸。 */
+  function createOutput() { return createTuiRenderStdout(options.streams.stdout, readTuiTerminalSize(terminalSizeSource), resizeHost !== undefined, desktopResize.written, replayOnWidthChange); }
+  let renderStdout = createOutput();
   const fallbackNotice = getTuiRenderModeFallbackNotice({ env, platform: process.platform });
   if (fallbackNotice) options.streams.stderr.write(fallbackNotice);
   const terminalLifecycle = createTuiTerminalLifecycle(options.streams.stdout, renderMode);
@@ -118,12 +120,14 @@ export async function runCliTui(options: RunCliTuiOptions): Promise<RunCliTuiRes
       return item.kind === "turn" && item.status === "completed";
     }).length;
     try {
-      options.streams.stdout.write(`\n${formatCliTuiRecap({
+      const recap={
         sessionId: options.sessionManager?.selected().sessionId ?? options.sessionId,
         completedTurnCount,
         finalStatus: snapshot.status,
         recoverable: snapshot.recoverable,
-      })}`);
+      };
+      if(options.deferRecap)options.deferRecap(recap,snapshot.liveTurnId ?? (options.sessionManager?.selected().controller ?? options.controller).getProjection().turnId);
+      else options.streams.stdout.write("\n"+formatCliTuiRecap(recap));
     } catch {
       // 终端已断开时只保证先完成 restore，recap 为尽力输出。
     }
@@ -188,31 +192,44 @@ export async function runCliTui(options: RunCliTuiOptions): Promise<RunCliTuiRes
     store.markQueuedInputStarted(input);
   });
   const App = options.sessionManager ? CliSessionWorkspace : CliTuiApp;
-  const node = (
-    <App
-      manager={options.sessionManager!}
-      store={store}
-      controller={options.controller}
-      initial={options.initial}
-      closeWhenIdle={options.closeWhenIdle}
-      workspaceRoot={options.workspaceRoot}
-      useColor={!noColor && !screenReader}
-      screenReader={screenReader}
-      renderMode={renderMode}
-      reducedMotion={reducedMotion}
-      mouseInput={mouseInput}
-      onResult={options.sessionManager ? function rememberResult(result) { lastResult = result; } : handleResult}
-      onRequestInterrupt={requestInterrupt}
-      onRequestCancel={requestCancel}
-      onEof={handleEof}
-      onAppExit={finish}
-      terminalSizeSource={terminalSizeSource}
-      onTerminalSizeChange={requestRenderSize}
-    />
-  );
-  try {
-    terminalLifecycle.enter();
-    instance = render(<TuiManagedTerminalStyles.Provider value={options.managedPromptBackground === true && !screenReader}>{node}</TuiManagedTerminalStyles.Provider>, {
+  const manager = options.sessionManager;
+  const initialSession = manager?.selected().sessionId;
+  let showing = initialSession;
+  let switching = false;
+  /** 仅跨会话时结束旧渲染器；控制器、运行中任务及草稿继续属于各自会话。 */
+  const unsubscribe = manager?.subscribe(function selectedChanged() {
+    if (manager.selected().sessionId === showing) return;
+    queueMicrotask(function retirePreviousView() {
+      if (manager.selected().sessionId === showing || switching || requestedExitCode !== undefined) return;
+      switching = true;
+      instance?.unmount();
+    });
+  });
+  /** 重新创建选中会话的渲染器，同时隔离 Ink 内部的全量 Static 重放缓存。 */
+  function mount() {
+    const node = (
+      <App
+        manager={options.sessionManager!}
+        store={store}
+        controller={options.controller}
+        initial={showing === initialSession ? options.initial : undefined}
+        closeWhenIdle={options.closeWhenIdle}
+        workspaceRoot={options.workspaceRoot}
+        useColor={!noColor && !screenReader}
+        screenReader={screenReader}
+        renderMode={renderMode}
+        reducedMotion={reducedMotion}
+        mouseInput={mouseInput}
+        onResult={options.sessionManager ? function rememberResult(result) { lastResult = result; } : handleResult}
+        onRequestInterrupt={requestInterrupt}
+        onRequestCancel={requestCancel}
+        onEof={handleEof}
+        onAppExit={finish}
+        terminalSizeSource={terminalSizeSource}
+        onTerminalSizeChange={requestRenderSize}
+      />
+    );
+    return render(<TuiManagedTerminalStyles.Provider value={options.managedPromptBackground === true && !screenReader}>{node}</TuiManagedTerminalStyles.Provider>, {
       stdout: renderStdout.stdout as NodeJS.WriteStream,
       stderr: options.streams.stderr as NodeJS.WriteStream,
       stdin: routedStdin as unknown as NodeJS.ReadStream,
@@ -225,10 +242,23 @@ export async function runCliTui(options: RunCliTuiOptions): Promise<RunCliTuiRes
       isScreenReaderEnabled: screenReader,
       kittyKeyboard: { mode: kittyKeyboardMode },
     });
-    // CC 在 AlternateScreen 挂载后再次声明鼠标模式；Ink 初始化完成后重申一次，避免真实终端只保留键盘模式。
-    terminalLifecycle.reassert();
-    await instance.waitUntilExit();
+  }
+  try {
+    terminalLifecycle.enter();
+    while (requestedExitCode === undefined) {
+      switching = false;
+      showing = manager?.selected().sessionId;
+      instance = mount();
+      terminalLifecycle.reassert();
+      await instance.waitUntilExit();
+      if (requestedExitCode !== undefined || !switching) break;
+      // ED2/ED3 分别清理当前屏与原生回滚。Desktop 用同一 PTY 内有序标记同步 xterm。
+      options.streams.stdout.write("\x1b[2J\x1b[H\x1b[3J" + (env.TERM_PROGRAM === "autopilot-desktop" ? "\x1b]777;autopilot-session-switch\x07" : ""));
+      pendingRenderSize = undefined;
+      renderStdout = createOutput();
+    }
   } finally {
+    unsubscribe?.();
     desktopResize.close();
     if (mouseFlushTimer) clearTimeout(mouseFlushTimer);
     options.streams.stdin.removeListener("data", routeRawTuiInput);

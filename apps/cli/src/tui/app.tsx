@@ -1,6 +1,6 @@
 /** 瘦身后的 Ink 应用组件：编排 store 订阅、dispatchAction、动画时钟与渲染。 */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Text, measureElement, type DOMElement, useInput, useStdin, useStdout, type Key } from "ink";
 import { TuiInlineOutput } from "./inline-output.js";
 import { TuiActivityLine } from "../activity-animation.js";
@@ -24,7 +24,8 @@ import { TuiInputArea, type TuiInputDerivedRef, type TuiInputLayout } from "./in
 import { TuiInfoLines, TuiStatusLine } from "./status-line.js";
 import { TuiJobs } from "./jobs.js";
 import { TuiLiveTurn } from "./timeline/turn.js";
-import { getTuiTurnTodo } from "./timeline/turn-items.js";
+import { renderTimeline } from "./timeline/static-timeline.js";
+import { getTuiTurnItems, getTuiTurnTodo } from "./timeline/turn-items.js";
 import { MemoizedTuiTranscriptItem, TuiPendingInputItem, TuiPromptLine } from "./transcript.js";
 import type {
   CliTuiInitialOperation,
@@ -42,10 +43,14 @@ import wrapAnsi from "wrap-ansi";
 
 const EMPTY_VIEWPORT_SOURCES: TimelineLineSource[] = [];
 const EMPTY_VIEWPORT_LINES: TimelineVisualLine[] = [];
+// 会话切换会重挂当前界面，提示频率跟随长寿命 store。
+const groupHints = new WeakMap<CliTuiStore, { group: string; shown: number }>();
 
 /** Ink 应用组件；useInput 只把用户动作交给 Controller Action。 */
 export function CliTuiApp(props: {
   store: CliTuiStore;
+  openSessions?():void;
+  openFork?(atTurnId?:string):void;
   inlineOutputKey?: string;
   sessionTitle?: string; interactionLabel?: string;
   /** 保活后台子树时禁止所有输入处理器与鼠标绑定；不依赖display:none隔离副作用。 */
@@ -95,6 +100,16 @@ export function CliTuiApp(props: {
   const [infoReport, setInfoReport] = useState<{ text: string; offset: number }>();
   const rawInputSequenceRef = useRef("");
   const busy = useRef(false);
+  const earlyApproval=useRef<{id:string;turn:string;decision:Extract<CliAction,{type:"approve"}>["decision"]}|undefined>(undefined);
+  /** 忙状态释放后复核冻结身份，一张卡最多排一个决定。 */
+  function releaseBusy(){
+    busy.current=false;
+    const frozen=earlyApproval.current;earlyApproval.current=undefined;
+    if(!frozen)return;
+    const current=props.store.getSnapshot();
+    if(current.status!=="waiting_approval" || current.liveTurnId!==frozen.turn || current.pendingApproval?.approvalId!==frozen.id || props.canReceiveInput?.()===false){props.store.addNotice("原审批已失效，请核对当前卡片");return;}
+    void dispatchAction({type:"approve",decision:frozen.decision,...(props.inlineOutputKey?{expected:{sessionId:props.inlineOutputKey,turnId:frozen.turn,approvalId:frozen.id}}:{})});
+  }
   const keepOpenAfterCancel = useRef(false);
   const localLastSubmittedPromptRef = useRef<string | undefined>(undefined);
   const lastSubmittedPromptRef = props.viewState?.lastSubmittedPrompt ?? localLastSubmittedPromptRef;
@@ -107,7 +122,8 @@ export function CliTuiApp(props: {
   const [terminalSize, setTerminalSize] = useState(function createTerminalSize() {
     return readTuiTerminalSize(terminalSizeSource);
   });
-  const isViewportMode = props.visible !== false && props.renderMode === "alternate-screen" && !props.screenReader;
+  const [historyOpen,setHistoryOpen]=useState(false);
+  const isViewportMode = props.visible !== false && (historyOpen || props.renderMode === "alternate-screen" && !props.screenReader);
   const columns = props.availableColumns ?? terminalSize.columns;
   const inputEnabled = props.visible !== false && props.inputActive !== false;
   const rows = props.availableRows ?? terminalSize.rows;
@@ -152,6 +168,9 @@ export function CliTuiApp(props: {
   const approvalCardHeight = snapshot.pendingApproval ? Math.max(createTuiApprovalOptions(snapshot.pendingApproval).length + 4, Math.min(Math.floor(rows / 2), rows - inputLayout.promptHeight - statusHeight - 2)) : 0;
   /** 主会话普通审批与原地卡片使用同一详情滚动/固定决定组件。 */
   function handleApprovalKey(value: string, key: Key): boolean {
+    if(key.ctrl && value==="g"){setHistoryOpen(!historyOpen);return true;}
+    if(historyOpen && (key.upArrow || key.downArrow || key.pageUp || key.pageDown))return derivedRef.current.handleTuiViewportKey(key);
+    if(historyOpen && (key.escape || key.return)){setHistoryOpen(false);return true;}
     if (key.pageUp || key.pageDown) { setApprovalOffset(function move(current) { return Math.max(0, Math.min(approvalMaximumRef.current, current + (key.pageDown ? 1 : -1) * Math.max(1, approvalCardHeight - 5))); }); return true; }
     if (value === "d") { setApprovalDetails(function toggle(current) { return !current; }); setApprovalOffset(0); return true; }
     if (key.escape || value === "\u001b") { setApprovalDetails(false); setApprovalOffset(0); return true; }
@@ -222,9 +241,18 @@ export function CliTuiApp(props: {
 
   /** 把用户动作交给 Controller；结束后刷新状态栏并按投影结果打开对应 picker。 */
   async function dispatchAction(action: CliAction, prompt?: string, preserveSkillPickerQuery = false): Promise<void> {
+    if (action.type === "fork_session" && props.openFork){props.openFork(action.atTurnId);return;}
     if (action.type === "exit") { props.onAppExit(0); return; }
     const answeringQuestion = action.type === "submit_prompt" && props.store.getSnapshot().status === "waiting_user_input";
     const allowWhileRunning = action.type === "cancel_turn" || (action.type === "submit_prompt" || action.type === "open_permissions" || action.type === "set_permission_mode" || action.type === "open_model_picker" || action.type === "set_model" || action.type === "open_effort_picker" || action.type === "set_effort" || action.type === "list_jobs" || action.type === "show_job" || action.type === "read_job_output" || action.type === "stop_job") && isActiveTuiStatus(props.store.getSnapshot().status);
+    if(action.type==="approve" && busy.current){
+      const current=props.store.getSnapshot();
+      if(current.pendingApproval && current.liveTurnId && !earlyApproval.current){
+        earlyApproval.current={id:current.pendingApproval.approvalId,turn:current.liveTurnId,decision:action.decision};
+        setApprovalFeedback("已收到决定，正在等待原审批就绪…");
+      }
+      return;
+    }
     if (props.store.getSnapshot().compacting || busy.current && !allowWhileRunning) return;
     const isJobAction = action.type === "list_jobs" || action.type === "show_job" || action.type === "read_job_output" || action.type === "stop_job";
     const jobGeneration = isJobAction ? ++jobRequestGeneration.current : undefined;
@@ -244,7 +272,7 @@ export function CliTuiApp(props: {
     if (action.type === "submit_prompt" && !answeringQuestion && prompt && props.workspaceRoot && !props.controller.resolveFileMentionsInHost) {
       const resolved = await resolveFileMentionContext(action.content, props.workspaceRoot);
       for (const message of resolved.notices) props.store.addNotice(message);
-      if (resolved.content !== action.content) dispatchedAction = { ...action, content: resolved.content };
+      if (resolved.content !== action.content) dispatchedAction = { ...action, content: resolved.content, displayPrompt:prompt };
     }
     let result: CliControllerResult;
     if (action.type === "compact") props.store.setCompacting(true);
@@ -261,7 +289,7 @@ export function CliTuiApp(props: {
       };
     } finally {
       if (action.type === "compact") props.store.setCompacting(false);
-      if (!allowWhileRunning) busy.current = false;
+      if (!allowWhileRunning) releaseBusy();
     }
     lastResult.current = result;
     props.onResult(result);
@@ -356,11 +384,14 @@ export function CliTuiApp(props: {
   useEffect(function resetApprovalSelection() {
     pickers.updateApprovalPickerIndex(0);
     setApprovalOffset(0); setApprovalDetails(false);
-    if (snapshot.pendingApproval || hostStatus || snapshot.status !== "waiting_approval") setApprovalFeedback(undefined);
+    const frozen=earlyApproval.current;
+    if(frozen && (frozen.id!==snapshot.pendingApproval?.approvalId || frozen.turn!==snapshot.liveTurnId))earlyApproval.current=undefined;
+    if (!earlyApproval.current && (snapshot.pendingApproval || hostStatus || snapshot.status !== "waiting_approval")) setApprovalFeedback(undefined);
   }, [snapshot.pendingApproval?.approvalId, hostStatus, snapshot.status]);
 
   useEffect(function disposeTuiAnimationClock() {
     return function disposeAnimationClock(): void {
+      earlyApproval.current=undefined;
       animationClock.dispose();
     };
   }, [animationClock]);
@@ -433,7 +464,7 @@ export function CliTuiApp(props: {
             projection: props.controller.getProjection(),
           };
         } finally {
-          busy.current = false;
+          releaseBusy();
         }
         lastResult.current = result;
         props.onResult(result);
@@ -503,29 +534,80 @@ export function CliTuiApp(props: {
   }, { isActive: inputEnabled && isRawModeSupported && !pickers.isPickerActive && !snapshot.pendingApproval && !infoReport });
 
   const isLiveTurnTerminal = Boolean(snapshot.liveTurnId && isTerminalStatus(snapshot.status));
-  const archiveActivePrompt = Boolean(snapshot.activePrompt?.turnId && snapshot.activePrompt.turnId === snapshot.liveTurnId && (snapshot.status === "completed" || snapshot.status === "failed"));
-  const inlineHistoryItems: TuiInlineHistoryItem[] = isViewportMode ? [] : [
-    TUI_BRAND_HISTORY_ITEM,
-    ...snapshot.transcript.filter(function selectInlineHistoryItem(item): boolean {
-      if (item.kind === "notice") return item.persistent === true;
-      if (item.kind === "prompt" && item.key === snapshot.activePrompt?.key && !archiveActivePrompt) return false;
-      if (item.kind === "turn") return item.turnId !== snapshot.liveTurnId || isLiveTurnTerminal;
-      return true;
-    }),
-  ];
-  const inlineOutput = inlineHistoryItems.map(function output(item) {
-    if (item.kind === "turn") {
-      const sequence = Math.max(0, ...item.events.filter(function runtime(event) { return event.seq < Number.MAX_SAFE_INTEGER; }).map(function seq(event) { return event.seq; }));
-      return { key: `${props.inlineOutputKey ?? "session"}:turn:${item.turnId}`, sequence, render: function segment(after?: number) {
-        const segment = after === undefined ? item : { ...item, presentation: undefined, events: item.events.filter(function newer(event) { return event.seq > after && event.seq < Number.MAX_SAFE_INTEGER; }) };
-        return <MemoizedTuiTranscriptItem item={segment} columns={columns} useColor={props.useColor} screenReader={props.screenReader} />;
-      } };
+  const scope = props.inlineOutputKey ?? "session";
+  const turnId = snapshot.liveTurnId;
+  const streamingTools = snapshot.liveEvents.some(function tool(event) { return event.type === "tool_started" || event.type === "tool_result"; });
+  const archiveActivePrompt = Boolean(turnId && snapshot.activePrompt?.turnId === turnId && (streamingTools || snapshot.status === "completed" || snapshot.status === "failed"));
+  // 静态历史只随历史、宽度或显示偏好变化；动画与输入重绘不遍历老回合。
+  const historyOutput = useMemo(function collectHistory() {
+    const output: { key: string; node: ReactNode }[] = [];
+    if (isViewportMode) return output;
+    const history: TuiInlineHistoryItem[] = [TUI_BRAND_HISTORY_ITEM, ...snapshot.transcript];
+    for (const item of history) {
+      if (item.kind === "notice" && !item.persistent || item.kind === "prompt" && item.key === snapshot.activePrompt?.key && !archiveActivePrompt) continue;
+      if (item.kind === "turn") {
+        if (item.turnId === turnId && !isLiveTurnTerminal) continue;
+        const nodes = renderTimeline(item.events, props.useColor, item, Math.max(1, columns - 2), props.screenReader).filter(isValidElement);
+        const lastStatus = item.events.filter(function status(event) { return event.type === "status"; }).at(-1)?.seq;
+        const previousAnswers = item.presentation?.items.filter(function process(row) { return row.kind === "assistant_answer" && row.turnId === item.turnId && row.channel === "process"; }).length ?? 0;
+        for (const node of nodes) {
+          // 同一轮恢复可再次结束；旧最终回答转为过程回答时仍只占一个历史位置。
+          let key = String(node.key);
+          if (key === "answer:" + item.turnId) key = "process:" + item.turnId + ":" + previousAnswers;
+          if (key === "turn:" + item.turnId + ":summary" || ["turn:termination", "turn:failure-reason", "turn:total-duration"].includes(key)) key += ":" + lastStatus;
+          output.push({ key: JSON.stringify([scope, item.turnId, key]), node });
+        }
+      } else output.push({ key: JSON.stringify([scope, item.key]), node: item.kind === "brand"
+        ? <TuiBrandHeader columns={columns} useColor={props.useColor} screenReader={props.screenReader} reducedMotion animationActive={false} />
+        : <MemoizedTuiTranscriptItem item={item} columns={columns} useColor={props.useColor} screenReader={props.screenReader} /> });
     }
-    return { key: `${props.inlineOutputKey ?? "session"}:${item.key}`, node: item.kind === "brand"
-      ? <TuiBrandHeader columns={columns} useColor={props.useColor} screenReader={props.screenReader} reducedMotion animationActive={false} />
-      : <MemoizedTuiTranscriptItem item={item} columns={columns} useColor={props.useColor} screenReader={props.screenReader} /> };
-  });
+    return output;
+  }, [snapshot.transcript, snapshot.activePrompt?.key, archiveActivePrompt, turnId, isLiveTurnTerminal, scope, isViewportMode, columns, props.useColor, props.screenReader]);
 
+  // 动态尾段和终态归档共用节点标识。组尾可能增长，未决调用也可能收到结果。
+  const live = useMemo(function splitLiveTurn() {
+    const archived: { key: string; node: ReactNode }[] = [];
+    const tail: ReactNode[] = [];
+    let groupKey: string | undefined;
+    if (!turnId || !streamingTools || isLiveTurnTerminal) return { archived, tail, groupKey };
+    const events = snapshot.liveEvents;
+    const presentation = snapshot.livePresentation;
+    const items = presentation ? getTuiTurnItems(presentation, turnId, events) : [];
+    const mutableKeys = new Set(items.flatMap(function mutable(item) {
+      if ("type" in item) return item.consumed === false ? ["input:" + item.inputId] : [];
+      if (item.kind === "todo" || item.kind === "assistant_answer" && item.channel === "final" || "state" in item && ["running", "active", "required", "awaiting_approval", "compacting", "queued"].includes(item.state))
+        return [item.kind === "tool_call" ? item.callId : item.id];
+      return [];
+    }));
+    const groups = new Set(items.flatMap(function group(item) { return "kind" in item && item.kind === "tool_group" ? [item.id] : []; }));
+    const detail = { expanded: todoExpanded, screenReader: props.screenReader, rowLimit: todoRowLimit, showToggleHint: true, toolGroupsExpanded: todoExpanded };
+    const nodes = renderTimeline(events, props.useColor, { turnId, presentation, status: snapshot.status }, Math.max(1, columns - 2), props.screenReader, detail).filter(isValidElement);
+    let stable = true;
+    nodes.forEach(function split(node, index) {
+      const key = String(node.key);
+      if (index === nodes.length - 1 || mutableKeys.has(key)) stable = false;
+      if (stable) archived.push({ key: JSON.stringify([scope, turnId, node.key]), node });
+      else { tail.push(node); if (groups.has(key)) groupKey = key; }
+    });
+    return { archived, tail, groupKey };
+  }, [scope, turnId, streamingTools, isLiveTurnTerminal, snapshot.liveEvents, snapshot.livePresentation, snapshot.status, columns, props.useColor, props.screenReader, todoExpanded, todoRowLimit]);
+  const inlineOutput = useMemo(function combineOutput() { return [...historyOutput, ...live.archived]; }, [historyOutput, live.archived]);
+  const groupKey = live.groupKey;
+  const [hint, setHint] = useState(false);
+  useEffect(function announceGroup() {
+    if (!groupKey || todoExpanded) { setHint(false); return; }
+    const previous = groupHints.get(props.store);
+    if (previous?.group === groupKey) return;
+    const now = Date.now();
+    const show = !previous || now - previous.shown >= 30000;
+    groupHints.set(props.store, { group: groupKey, shown: show ? now : previous.shown });
+    if (show) setHint(true);
+  }, [groupKey, todoExpanded, props.store]);
+  useEffect(function expireHint() {
+    if (!hint) return;
+    const timer = setTimeout(function hide() { setHint(false); }, 5000);
+    return function release() { clearTimeout(timer); };
+  }, [hint]);
   return (
     <>
     {!isViewportMode ? <TuiInlineOutput items={inlineOutput} /> : null}
@@ -537,7 +619,7 @@ export function CliTuiApp(props: {
         {snapshot.pendingApproval ? <Box ref={approvalBoxRef} flexDirection="column" flexShrink={0}><TuiApprovalPrompt height={approvalCardHeight} offset={approvalOffset} onMaximumOffset={function rememberMaximum(maximum) { approvalMaximumRef.current = maximum; }} details={approvalDetails} pendingApproval={snapshot.pendingApproval} selectedIndex={pickers.approvalPickerIndex} useColor={props.useColor} screenReader={props.screenReader} /></Box> : null}
       </> : <Box flexDirection="column" flexShrink={0}>
         {snapshot.activePrompt && !archiveActivePrompt ? <TuiPromptLine content={snapshot.activePrompt.content} keyValue={snapshot.activePrompt.key} columns={columns} useColor={props.useColor} /> : null}
-        <TuiLiveTurn
+        {streamingTools ? live.tail : <TuiLiveTurn
           turnId={isLiveTurnTerminal ? undefined : snapshot.liveTurnId}
           events={snapshot.liveEvents}
           presentation={snapshot.livePresentation}
@@ -550,7 +632,7 @@ export function CliTuiApp(props: {
           todoExpanded={todoExpanded}
           todoRowLimit={todoRowLimit}
           maximumWidth={Math.max(1, columns - 2)}
-        />
+        />}
         {snapshot.pendingInputs.map(function renderPendingInput(item): ReactNode {
           return item.delivery === "queue" ? <TuiPendingInputItem key={item.key} item={item} useColor={props.useColor} columns={columns} /> : null;
         })}
@@ -559,7 +641,7 @@ export function CliTuiApp(props: {
       </Box>
       {!isViewportMode && snapshot.pendingApproval ? <Box ref={approvalBoxRef} flexDirection="column" flexShrink={0}><TuiApprovalPrompt height={approvalCardHeight} offset={approvalOffset} onMaximumOffset={function rememberMaximum(maximum) { approvalMaximumRef.current = maximum; }} details={approvalDetails} pendingApproval={snapshot.pendingApproval} selectedIndex={pickers.approvalPickerIndex} useColor={props.useColor} screenReader={props.screenReader} /></Box> : null}
       <Box ref={fixedRef} flexDirection="column" flexShrink={0}>
-      <TuiActivityLine
+      {hint && groupKey && !todoExpanded && !snapshot.pendingApproval ? <Text>Ctrl+O 展开详情</Text> : <TuiActivityLine
         compacting={snapshot.compacting}
         threadWait={snapshot.threadWait}
         activity={snapshot.activity}
@@ -572,11 +654,16 @@ export function CliTuiApp(props: {
         clock={animationClock}
         runningSince={snapshot.liveMetrics?.runningSince}
         activeForm={activeTodoForm}
-      />
+      />}
       {approvalFeedback && <Text wrap="truncate">{approvalFeedback}</Text>}
       <Box height={!infoReport && infoMessages.length ? 2 : 0} overflow="hidden"><TuiInfoLines columns={columns} messages={infoMessages} useColor={props.useColor} /></Box>
       <Box ref={inputAreaRef} flexDirection="column" flexShrink={0}>
       <TuiInputArea
+        localCommand={function local(content){
+          if(content==="/sessions" && props.openSessions){props.openSessions();return true;}
+          if(content==="/history"){setHistoryOpen(!historyOpen);return true;}
+          return false;
+        }}
         parseInput={props.controller.parseInput}
         suggestSlashCommands={props.controller.suggestSlashCommands}
         draftRef={props.viewState?.draftRef}

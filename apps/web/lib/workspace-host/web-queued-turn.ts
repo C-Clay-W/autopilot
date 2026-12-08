@@ -64,16 +64,16 @@ export function createWebQueuedTurnPreparer(deps: {
     const sessionMeta = await getSessionMeta(runtime, sessionId);
     const attachments = resolveSessionImages(sessionId, input.attachments.map(function attachmentId(attachment) { return attachment.id; }));
     assertTurnAttachments(sessionId, input.attachments, attachments);
-    const selectedSkills = input.selectedSkills.map(function toSelection(skill) { return { skillRef: skill.skillRef, arguments: skill.arguments, pinned: skill.pinned }; });
+    const selectedSkills = input.selectedSkills.map(function toSelection(skill) { return { skillRef: skill.skillRef, mention:skill.mention, arguments: skill.arguments, pinned: skill.pinned }; });
     const resolvedSkills = await compositionRoot.resolveSelectedSkills(selectedSkills, sessionMeta.pinnedSkills ?? []);
     if (selectedSkills.length) await updatePinnedSkills(runtime, sessionId, resolvedSkills.pinnedSkills);
     const context = await compositionRoot.prepareTurnContext(input.content);
     const messages = buildWorkTurnMessages({ compositionRoot, content: input.content, attachments, skills: resolvedSkills.skills });
     // 先消费再写用户消息：消费失败说明该输入已被别的执行段处理，不能再启动一轮。
     if (!(await runtime.inbox.consume({ sessionId, inputId: input.inputId, turnId }))) throw new Error("排队输入未能从 claimed 转为 consumed");
-    await persistUserMessage(runtime, sessionId, input.content, attachments, `input:${input.inputId}`);
+    await persistUserMessage(runtime, sessionId, input.displayContent??input.content, attachments, `input:${input.inputId}`,turnId,selectedSkills,input.fileMentions);
     return {
-      content: input.content,
+      content: input.displayContent??input.content,
       messages,
       continuity: { source: "claimed_queue" as const },
       // 权限模式不在此覆盖：沿用 Session.defaultRunConfig 的会话级选择，Core 缺省仍为 ask。

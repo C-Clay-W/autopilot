@@ -25,6 +25,7 @@ import type { RuntimePorts } from "../../ports";
 import { createUnavailableSandboxPort } from "../../ports/sandbox-port";
 import { MemorySessionStore } from "./memory-session-store";
 import { MemoryThreadStore } from "./memory-thread-store";
+import { MemorySessionForkStore } from "./memory-session-fork-store";
 import { MemoryCheckpointStore } from "./memory-checkpoint-store";
 import { MemoryTranscriptStore } from "./memory-transcript-store";
 import { MemoryCredentialStore } from "./memory-credential-store";
@@ -47,6 +48,7 @@ export function createMemoryPorts(workspaceRoot = "/tmp/test-workspace"): Runtim
     sessionStore: new MemorySessionStore(),
     threadStore: new MemoryThreadStore(),
     checkpointStore: new MemoryCheckpointStore(),
+    sessionForkStore: new MemorySessionForkStore(),
     transcriptStore: new MemoryTranscriptStore(),
     credentialStore: new MemoryCredentialStore(),
     projectStore: new MemoryProjectStore(),

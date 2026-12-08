@@ -22,7 +22,8 @@ function createBuildOptions(format, outfile) {
     format,
     // SRT 是 ESM-only 包且自带平台二进制资产，必须保持运行时依赖；
     // sandbox adapter 用非字面量动态 import 加载，避免 CJS 产物中出现 require(ESM)。
-    external: ["@autopilot-agent/core", "@anthropic-ai/sandbox-runtime", "node:*"],
+    // 两个代理库用 CommonJS 加载 Node 内置模块，ESM 入口交给 Node 原生加载。
+    external: ["@autopilot-agent/core", "@anthropic-ai/sandbox-runtime", "node:*", ...(format === "esm" ? ["undici", "socks"] : [])],
     legalComments: "none",
   };
 }

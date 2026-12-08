@@ -1,8 +1,8 @@
 // 浏览器持久字段检查只读写隔离测试数据，不启动 Electron 或第三方 CLI。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { restoreBrowserSaved } from "../src/browser-history";
-import { emptyWorkspace, restoreWorkspace, savedWorkspace } from "../src/workspace";
+import { restoreBrowserSaved } from "../src/shared/browser/browser-history";
+import { emptyWorkspace, restoreWorkspace, savedWorkspace } from "../src/shared/workspace";
 
 test("browser preferences extend layout v2 and restore only sanitized unexpired deduplicated history", function persistence() {
   const original = emptyWorkspace();

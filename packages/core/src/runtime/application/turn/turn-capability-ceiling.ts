@@ -11,10 +11,12 @@ export interface TurnCapabilities extends RunConfig {
   hostToolAdmission?: (toolName: string) => Promise<void>;
   hostTools?: import("../../../internal/tools/types").AgentToolDefinition<any, any>[];
   chatCapability?: ChatCapability;
+  jobToolAllowlist?: readonly string[];
 }
 
 /** 冻结开始时的实际目录，恢复时与原快照取交集；缺少 Chat 快照或模式不一致时默认拒绝。 */
 export async function resolveTurnCapabilities(input: {
+  jobToolAllowlist?: readonly string[];
   session: Session;
   turnId: string;
   runtimeDefault: RunConfig;
@@ -36,6 +38,7 @@ export async function resolveTurnCapabilities(input: {
     // 所有能力只来自受信宿主；合法请求运行参数已由 resolveRunConfig 显式解析，
     // 下游从 frozen 消费模型、权限、预算、compact 和 databaseSearchPolicy，不能在这里合并 override。
     const capabilities: TurnCapabilities = { ...runtimeDefault, rag: undefined, chatLoader: undefined, ragSourcePolicy: undefined, rerankPolicy: undefined, focusedPdfFileName: undefined, workPreview: undefined, workPreviewLoader: undefined, browser: undefined, browserLoader: undefined, threads: continuing && input.frozen.threadsEnabled !== true ? undefined : runtimeDefault.threads };
+    capabilities.jobToolAllowlist = input.jobToolAllowlist;
     if (capabilities.webLoader) capabilities.web = await capabilities.webLoader();
     capabilities.hostToolsLoader = undefined;
     const hostTools = await runtimeDefault.hostToolsLoader?.({ sessionId: session.id, turnId });

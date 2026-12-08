@@ -1,0 +1,82 @@
+/* Web 组件保留语义与操作；仅在 Work 插件内映射 Desktop 卡片及选中状态。 */
+.work-markdown { @apply min-w-0 break-words leading-7 text-ink; }
+.work-markdown-body > * + * { @apply mt-3; }
+.work-markdown :is(h1,h2,h3,h4,h5,h6) { @apply mb-2 font-semibold leading-snug; }
+.work-markdown-body > * + :is(h1,h2,h3,h4,h5,h6) { @apply mt-6; }
+.work-markdown h1 { @apply text-2xl; }
+.work-markdown h2 { @apply text-xl; }
+.work-markdown h3 { @apply text-lg; }
+.work-markdown ul { @apply list-disc; }
+.work-markdown ol { @apply list-decimal; }
+.work-markdown :is(ul,ol) { @apply space-y-1 pl-6; }
+.work-markdown li > :is(ul,ol,p) + * { @apply mt-1; }
+.work-markdown code { @apply rounded bg-hover px-1 font-mono text-[0.9em]; }
+.work-markdown pre { @apply max-w-full overflow-x-auto whitespace-pre rounded-lg border border-border bg-surface p-3 font-mono text-sm leading-5; }
+.work-markdown-body pre { @apply pr-10; }
+.work-markdown pre code { @apply bg-transparent p-0 text-inherit; }
+.work-markdown .work-markdown-table { @apply rounded-lg border border-border; }
+.work-markdown table { @apply w-full border-separate border-spacing-0 text-left text-sm leading-6; }
+.work-markdown :is(th,td) { @apply min-w-24 border-r border-b border-border px-3 py-2 align-top; }
+.work-markdown tr > :last-child { @apply border-r-0; }
+.work-markdown table > :last-child tr:last-child > * { @apply border-b-0; }
+.work-markdown th { @apply bg-hover font-semibold; }
+.work-markdown hr { @apply my-5 border-0 border-t border-input-border; }
+.work-process .bg-error { @apply rounded bg-error/10 text-error; }
+.work-process button:focus-visible, .work-todo button:focus-visible, .work-chain button:focus-visible {
+  @apply outline-2 outline-accent;
+}
+.work-question section, .work-chain > div {
+  @apply rounded-lg border border-border bg-surface text-ink shadow-none;
+}
+.work-question button, .work-question textarea {
+  @apply rounded-md border border-input-border bg-surface text-ink shadow-none;
+}
+.work-question button:not(:disabled):hover {
+  @apply translate-y-0 bg-hover text-ink shadow-none;
+}
+.work-question button[aria-selected="true"], .work-question button[aria-checked="true"] {
+  @apply border-selected-border bg-selected text-ink;
+}
+.work-question button[role="radio"] > span[aria-hidden] {
+  @apply rounded-full border border-input-border bg-surface;
+}
+.work-question button[aria-checked="true"] > span[aria-hidden], .work-question button.bg-accent {
+  @apply border-accent bg-accent text-on-accent;
+}
+.work-question button:disabled, .work-question textarea:disabled {
+  @apply cursor-not-allowed opacity-50;
+}
+.work-question textarea:focus-visible, .work-question button:focus-visible {
+  @apply outline-2 outline-accent;
+}
+
+.work-aux.work-command-running { opacity: 1; }
+.work-scroll { scrollbar-color: transparent transparent; }
+.work-scroll[data-scrolling="true"] { scrollbar-color: var(--color-muted) transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .work-command-running .work-command-new { background: linear-gradient(95deg,var(--color-muted) 30%,var(--color-ink) 50%,var(--color-muted) 70%) 100% / 220% 100%; background-clip: text; color: transparent; animation: work-command-sweep 1.6s linear infinite, work-command-reveal .18s ease-out; }
+  .work-command-new { animation: work-command-reveal .22s ease-out; }
+  .work-command-old { animation: work-command-out .12s ease-out forwards; }
+  @keyframes work-command-out { to { opacity: 0; } }
+  @keyframes work-command-sweep { from { background-position: 100%; } to { background-position: -100%; } }
+  @keyframes work-command-reveal { from { clip-path: inset(0 100% 0 0); opacity: 0; } to { clip-path: inset(0); opacity: 1; } }
+}
+
+/* 普通过程行使用同一辅助色，指针和键盘进入时恢复细节对比度。 */
+.work-aux { @apply text-muted opacity-75 hover:opacity-100 focus-within:opacity-100; }
+.work-aux :is(.text-accent,.truncate.text-ink,svg) { color: inherit; }
+.work-aux:hover, .work-aux:focus-within { @apply text-ink; }
+
+/* 禁用浏览器第二套锚定，阅读位置由时间线统一维护。 */
+.work-scroll { overflow-anchor: none; scrollbar-gutter: stable; }
+.work-active-logo { display: inline-flex; width: 14px; height: 14px; flex: none; }
+.work-active-logo img { width: 100%; height: 100%; }
+.work-dark-mark, :host-context([data-theme="light"]) .work-light-mark { display: none; }
+:host-context([data-theme="light"]) .work-dark-mark { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  .work-active-logo { animation: work-active-pulse 2s ease-in-out infinite; }
+  @keyframes work-active-pulse { 0% { transform: rotate(0) scale(.82); } 55% { transform: rotate(120deg) scale(1); } 100% { transform: rotate(360deg) scale(.82); } }
+}
+
+/* 输入栏指示箭头与紧凑标签对齐，共用触发器的点击区域。 */
+.work-composer-select > svg:last-child { @apply size-3 shrink-0 stroke-[1.5]; }

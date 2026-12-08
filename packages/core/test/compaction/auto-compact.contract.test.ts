@@ -19,7 +19,7 @@ function createText(length: number): string {
 
 /** 建立 durable Session。 */
 async function seedSession(ports: ReturnType<typeof createMemoryPorts>, id: string): Promise<void> {
-  await ports.sessionStore.save({ id, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
+  await ports.sessionStore.save({ id, projectId: "project", productMode: "work", workContextVersion: 1, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
 }
 
 /** 读取 canonical 消息中的普通文本，供测试识别摘要采样。 */
@@ -36,11 +36,12 @@ describe("Step 4 auto compact", function autoCompactSuite() {
     const runtime = createAgentRuntime({
       ports,
       defaultRunConfig: {
+        providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } },
         permissionMode: "auto_approve",
         compactPolicy: { preserveRecentTurns: 1, targetTokens: 550_000 },
         modelSampler: {
           async sample(messages, tools) {
-            const isSummary = tools.length === 0 && getMessageText(messages[0]).includes("上下文压缩器");
+            const isSummary = getMessageText(messages.at(-1)).includes("上下文压缩器");
             if (isSummary) return { content: "摘要", toolCalls: [], reasoningSummary: "summary", finishReason: "stop" };
             sampled.push(messages.map(function collectText(message) { return getMessageText(message); }));
             return { content: "完成", toolCalls: [], reasoningSummary: "answer", finishReason: "stop" };
@@ -52,14 +53,14 @@ describe("Step 4 auto compact", function autoCompactSuite() {
     const lower = await collectEvents(runtime.turns.start({
       sessionId,
       content: createText(3_100_000),
-      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" }, providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } } },
+      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" } },
     }));
     expect(lower.map((event) => event.type)).not.toContain("context_compacted");
 
     const atThreshold = await collectEvents(runtime.turns.start({
       sessionId,
       content: createText(500_000),
-      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" }, providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } } },
+      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" } },
     }));
     expect(atThreshold.map((event) => event.type)).toContain("context_compacted");
     expect(sampled.at(-1)?.some((content) => content.includes("已压缩历史摘要"))).toBe(true);
@@ -73,11 +74,12 @@ describe("Step 4 auto compact", function autoCompactSuite() {
     const runtime = createAgentRuntime({
       ports,
       defaultRunConfig: {
+        providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } },
         permissionMode: "auto_approve",
         compactPolicy: { preserveRecentTurns: 1, targetTokens: 550_000 },
         modelSampler: {
           async sample(messages, tools) {
-            const isSummary = tools.length === 0 && getMessageText(messages[0]).includes("上下文压缩器");
+            const isSummary = getMessageText(messages.at(-1)).includes("上下文压缩器");
             if (isSummary) return { content: "工具摘要", toolCalls: [], reasoningSummary: "summary", finishReason: "stop" };
             samples += 1;
             if (samples === 1) return {
@@ -100,7 +102,7 @@ describe("Step 4 auto compact", function autoCompactSuite() {
         { role: "assistant", content: [{ type: "text", text: "旧回合已完成" }] },
         { role: "user", content: [{ type: "text", text: "执行工具后继续" }] },
       ],
-      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" }, providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } } },
+      runConfig: { modelRef: { provider: "firstParty", modelId: "fixture-model" } },
     }));
     const types = events.map((event) => event.type);
     expect(types).toContain("tool_result");
@@ -118,11 +120,12 @@ describe("Step 4 auto compact", function autoCompactSuite() {
     const runtime = createAgentRuntime({
       ports,
       defaultRunConfig: {
+        providerSettings: { primary: { apiProtocol: "anthropic-messages", compactThresholdTokens: 1_000_000 } },
         permissionMode: "auto_approve",
         compactPolicy: { preserveRecentTurns: 0, targetTokens: 4_000 },
         modelSampler: {
           async sample(messages, tools) {
-            const isSummary = tools.length === 0 && getMessageText(messages[0]).includes("上下文压缩器");
+            const isSummary = getMessageText(messages.at(-1)).includes("上下文压缩器");
             if (isSummary) return { content: "摘要", toolCalls: [], reasoningSummary: "summary", finishReason: "stop" };
             samples += 1;
             const { AgentSampleError } = await import("../../src/internal/lib/llm");

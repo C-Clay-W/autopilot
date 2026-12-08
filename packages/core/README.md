@@ -1,6 +1,6 @@
 # @autopilot-agent/core
 
-Autopilot 的共享 Agent Runtime、工具执行、审批、会话和 RAG 核心。普通 CLI 用户只需安装 `autopilot-agent@0.4.0`；本包主要面向自行编写宿主或集成知识检索能力的开发者。
+Autopilot 的共享 Agent Runtime、工具执行、审批、会话和 RAG 核心。普通 CLI 用户只需安装 `autopilot-agent@0.5.0`；本包主要面向自行编写宿主或集成知识检索能力的开发者。
 
 ## 入口与能力
 
@@ -15,7 +15,7 @@ Autopilot 的共享 Agent Runtime、工具执行、审批、会话和 RAG 核心
 | listWorkspaceFiles | 工作区文件索引与候选枚举 |
 | @autopilot-agent/core/experimental | Kernel、采样器和工具工厂等不稳定接口 |
 
-完整签名、参数、错误和示例见 [Core API 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/doc/Core-API.md)。默认入口是稳定公开边界，禁止把 core/internal/* 深层路径当作正式集成接口。开发文档以源码为准，可能先于 npm 0.4.0。
+完整签名、参数、错误和示例见 [Core API 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/Core-API.md)。默认入口是稳定公开边界，禁止把 core/internal/* 深层路径当作正式集成接口。开发文档以源码为准，可能先于 npm 0.5.0。
 
 ## 装配原则
 
@@ -38,16 +38,24 @@ Core 支持这些能力不表示每个宿主都启用全部工具：npm CLI 不�
 
 ## 构建与验证
 
+Core 的 Node 宿主可使用 Node 26。本包未设置 `engines.node`，启用可选的原生能力时，还需满足对应依赖的平台和运行时要求。
+
 ```bash
 npm ci
 npm run build -w packages/core
 npm run typecheck -w packages/core
-npm run test -w packages/core -- src/internal/tools/builtins/todo-write-tool.test.ts
+npm run test -w packages/core -- test/runtime/contract-test/session-fork.contract.test.ts
 ```
 
 从 monorepo 根运行。构建脚本使用 esbuild 生成 CJS/ESM 多入口，TypeScript 生成声明，并带上必需的 PDF Python 脚本。消费方读取 dist，修改后需重建。原生依赖在目标 OS 安装，不跨平台复制。
 
 Trust、工具授权和沙箱各有职责。拒绝不支持的路径/协议不等于证明 OS 隔离成功；平台实机限制见主入口包手册。
+
+## 0.5.0 版本
+
+普通 Work 会话可用 `runtime.sessions.fork` 从已完成回复创建独立会话。请求标识支持重试，历史切点与图片由宿主存储保存。读取继承的历史时保留来源，新的输入、审批和撤销属于新会话。Node 宿主可用 Adapters 提供磁盘实现，测试可使用内存端口。
+
+模型报告已识别的输入超窗时，运行时可压缩历史后有限次重试。手动压缩的用量与回执可由宿主显示。
 
 ## 0.4.0 版本
 
@@ -57,7 +65,7 @@ Trust、工具授权和沙箱各有职责。拒绝不支持的路径/协议不�
 
 新增会话协作、任务交接、进展汇报和大段命令输出回读，改进审批与问答后的继续执行、上下文缓存和文件读取。协作任务按 CLI / Web 执行环境匹配，宿主集成时需按当前公开接口提供对应执行环境。
 
-本包随 npm 0.4.0 发布，内部依赖使用匹配的精确版本。Windows 命令和后台 Job 按权限模式与风险审批后以当前用户权限执行，host MCP 另按授权执行，审批不提供 OS 隔离；macOS 继续使用 Seatbelt。实机与进程树生命周期仍需按实际验证确认。
+本包随 npm 0.3.0 发布，内部依赖使用匹配的精确版本。Windows 命令、后台 Job 与 host MCP 逐次审批后以当前用户权限直接执行，审批不提供 OS 隔离；macOS 继续使用 Seatbelt。实机与进程树生命周期仍需按实际验证确认。
 
 ## 许可证
 

@@ -5,6 +5,7 @@
  * 已校验的 Provider 中立内容块和冻结配置，任何 Anthropic wire 字段都不反向进入 canonical。
  */
 
+import { contextOverflowError } from "./context-overflow";
 import Anthropic, { APIError } from "@anthropic-ai/sdk";
 import type { AgentModelToolDefinition, AgentSampleResult } from "../../internal/lib/llm";
 import { AgentSampleError } from "../../internal/lib/llm";
@@ -24,6 +25,7 @@ export interface CreateAnthropicMessagesSamplerInput {
   apiKey?: string;
   authMode?: "api_key" | "bearer";
   timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
   sampleOptions: ModelSampleOptions;
   behaviorProfile?: ModelBehaviorProfile;
   /** 由受信能力目录声明的缓存标记策略；缺省或非 explicit 一律不发缓存标记。 */
@@ -381,6 +383,8 @@ function normalizeProviderError(error: unknown, baseUrl: string | undefined, sig
   if (error instanceof AgentSampleError || signal?.aborted) throw error;
   if (error instanceof APIError) {
     const providerHttpStatus = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : undefined;
+    const overflow = contextOverflowError(providerHttpStatus, error.error);
+    if (overflow) throw overflow;
     const failure = normalizeProviderHttpFailure(baseUrl, providerHttpStatus, error.error);
     const retryAfterMs = parseRetryAfterMs(error.headers?.get("retry-after"));
     throw new AgentSampleError("供应商请求失败", failure.code, undefined, providerHttpStatus, failure.reason, failure.detail, retryAfterMs);
@@ -427,6 +431,7 @@ export function createAnthropicMessagesSampler(input: CreateAnthropicMessagesSam
         apiKey: authMode === "api_key" ? apiKey : null,
         authToken: authMode === "bearer" ? apiKey : null,
         maxRetries: 0,
+        fetch: input.fetch,
         ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
       });
       try {

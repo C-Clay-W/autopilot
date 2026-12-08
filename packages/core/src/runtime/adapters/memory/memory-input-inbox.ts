@@ -38,6 +38,7 @@ export class MemoryInputInbox implements InputInbox {
       content: input.content,
       clientMessageId: input.clientMessageId,
       attachments: input.attachments ?? [],
+      ...(input.displayContent===undefined?{}:{displayContent:input.displayContent,fileMentions:input.fileMentions}),
       selectedSkills: input.selectedSkills ?? [],
       origin: input.origin,
       createdAt: now,
@@ -48,7 +49,7 @@ export class MemoryInputInbox implements InputInbox {
 
   async claimNext(input: ClaimNextInboxInput): Promise<InboxInput | null> {
     const pending = [...this.inputs.values()].filter((candidate) => candidate.sessionId === input.sessionId && candidate.status === "pending");
-    const next = pending.find((candidate) => candidate.delivery === "steer") ?? pending.find((candidate) => candidate.delivery === "queue");
+    const next = pending.find((candidate) => !input.queueOnly && candidate.delivery === "steer") ?? pending.find((candidate) => candidate.delivery === "queue");
     if (!next) return null;
     next.status = "claimed";
     return next;

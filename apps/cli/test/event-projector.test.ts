@@ -302,3 +302,23 @@ describe("CLI event projector", function eventProjectorSuite() {
     expect(text).not.toMatch(/\u001b\[/u);
   });
 });
+
+it("P131 会话摘要刷新后追加事件保留此前工具 Diff", function preservesVisibleHistory() {
+    const projector = createCliEventProjector({sessionId:"session-1"});
+    projector.project(asEvent({
+      type: "tool_result",
+      turnId: "turn-1",
+      stepId: "step-1",
+      callId: "call-1",
+      toolName: "edit_file",
+      retryCount: 0,
+      summary: "Edited src/app.ts (1 changes)",
+      diff: "RAW_LEGACY_DIFF_MUST_NOT_RENDER",
+      result: { status: "success", callId: "call-1", toolName: "edit_file", output: { path: "src/app.ts", private: "must-not-leak" }, meta: {}, display: { titleKey: "tool.edit.completed", target: "src/app.ts", summary: "Edited src/app.ts (1 changes)", diff: { text: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new" } } },
+    }));
+    const shown = projector.getProjection().presentation.items;
+    expect(shown.length).toBeGreaterThan(0);
+    projector.invalidateObservedTurn({turnId:"turn-1", status:"running"});
+    projector.project(asEvent({type:"reasoning_summary", turnId:"turn-1", stepId:"next", summary:"next-step"}));
+    expect(projector.getProjection().presentation.items).toEqual(expect.arrayContaining(shown));
+});

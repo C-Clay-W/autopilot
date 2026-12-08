@@ -7,6 +7,7 @@ interface ContextUsageDetailsProps {
   /** Core 最新安全 Context Usage 快照；undefined 表示无可用展示事实。 */
   usage: ContextUsageView | undefined;
   /** 当前会话是否允许触发 manual compact。 */
+  inline?: boolean;
   canWrite: boolean;
   /** compact 请求进行中，禁用压缩入口。 */
   compacting: boolean;
@@ -45,24 +46,24 @@ export function formatRatio(ratio: number): string {
 }
 
 /** 渲染 Context 分类明细面板；unknown 时只显示未知说明，不渲染空分类、0% 或猜测窗口。 */
-export default function ContextUsageDetails({ usage, canWrite, compacting, onOpenCompactConfirm }: ContextUsageDetailsProps) {
+export default function ContextUsageDetails({ usage, inline, canWrite, compacting, onOpenCompactConfirm }: ContextUsageDetailsProps) {
   if (!usage) {
     return (
-      <div id="context-usage-details" className="absolute right-0 top-7 z-50 w-[min(22rem,calc(100vw-1rem))] border-2 border-ink bg-card p-3 text-xs shadow-[4px_4px_0_var(--ink)]">
+      <div id="context-usage-details" className={inline ? "p-3 text-xs" : "absolute right-0 top-7 z-50 w-[min(22rem,calc(100vw-1rem))] border-2 border-ink bg-card p-3 text-xs shadow-[4px_4px_0_var(--ink)]"}>
         <p className="text-muted">当前上下文用量未知；完成一次可提供 usage 的模型响应后再校准</p>
-        <button
+        {!inline && <button
           type="button"
           onClick={onOpenCompactConfirm}
           disabled={!canWrite || compacting}
           className="mt-3 border-2 border-ink px-2 py-1 text-[10px] font-semibold hover:bg-ink hover:text-ink-on-dark disabled:cursor-not-allowed disabled:opacity-50"
         >
           {compacting ? "压缩中…" : "压缩上下文"}
-        </button>
+        </button>}
       </div>
     );
   }
   return (
-    <div id="context-usage-details" className="absolute right-0 top-7 z-50 w-[min(22rem,calc(100vw-1rem))] border-2 border-ink bg-card p-3 text-xs shadow-[4px_4px_0_var(--ink)]">
+    <div id="context-usage-details" className={inline ? "p-3 text-xs" : "absolute right-0 top-7 z-50 w-[min(22rem,calc(100vw-1rem))] border-2 border-ink bg-card p-3 text-xs shadow-[4px_4px_0_var(--ink)]"}>
       {/* 标题区：整体 projectedTokens / contextWindowTokens、总体百分比、三态标签、压缩阈值与分类估算提示。 */}
       <div className="space-y-1 border-b-2 border-ink pb-2">
         <p className="truncate font-semibold text-ink" title={usage.modelRef}>{usage.modelRef}</p>
@@ -106,14 +107,14 @@ export default function ContextUsageDetails({ usage, canWrite, compacting, onOpe
         <p>Compact buffer：{formatTokens(usage.breakdown.compactBufferTokens)}（{formatRatio(usage.breakdown.compactBufferRatio)}）</p>
         {usage.breakdown.overLimitTokens > 0 && <p className="text-accent">超出窗口：{formatTokens(usage.breakdown.overLimitTokens)}（{formatRatio(usage.breakdown.overLimitRatio)}）</p>}
       </div>
-      <button
+      {!inline && <button
         type="button"
         onClick={onOpenCompactConfirm}
         disabled={!canWrite || compacting}
         className="mt-3 border-2 border-ink px-2 py-1 text-[10px] font-semibold hover:bg-ink hover:text-ink-on-dark disabled:cursor-not-allowed disabled:opacity-50"
       >
         {compacting ? "压缩中…" : "压缩上下文"}
-      </button>
+      </button>}
     </div>
   );
 }

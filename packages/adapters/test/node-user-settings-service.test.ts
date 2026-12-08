@@ -201,6 +201,20 @@ describe("Node user settings service", function userSettingsServiceSuite() {
     expect(JSON.stringify(status)).not.toContain("fixture-");
   });
 
+  it("自定义 route ID 切换 DeepSeek 官方主连接后复用主 Key", async function reusesRoutedMainKey() {
+    const { homeDirectory, settingsPath } = fixture();
+    const service = createNodeUserSettingsService({ homeDirectory });
+    await service.saveMain({ apiProtocol: "openai-responses", baseUrl: "https://example.com", model: "first", apiKey: "fixture-first" });
+    await service.saveMainCategory({
+      main: { apiProtocol: "anthropic-messages", baseUrl: "https://api.deepseek.com/anthropic", model: "deepseek-flash", apiKey: "fixture-second" },
+      search: { enabled: true, useMainKey: true, provider: "deepseek", baseUrl: "https://api.deepseek.com", model: "ignored" },
+    }, undefined, "search-provider");
+    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    const route = raw.providerRoutes[raw.model.split("/")[0]];
+    expect(raw.webSearch.credentialRef).toEqual({ provider: "deepseek", key: route.credentialRef.key });
+    expect(service.getStatus().search).toMatchObject({ configured: true, useMainKey: true });
+  });
+
   it("DeepSeek 官方主连接复用同一凭据引用并保持 RAG 分类", async function reusesOfficialDeepSeekMainCredential() {
     const { homeDirectory, settingsPath } = fixture();
     const service = createNodeUserSettingsService({ homeDirectory });

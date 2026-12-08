@@ -1,0 +1,15 @@
+/* 只读 Web 参考窗口按纸本主题显示，仅扫描固定基线组件与开发参考入口。 */
+@import "tailwindcss";
+@source "./work-sample-reference.tsx";
+@source "../../.local/work-sample-web-baseline/*.tsx";
+@theme {
+  --color-bg: #F2E8CE;
+  --color-ink: #0A0A0A;
+  --color-accent: #E85A1A;
+  --color-muted: #6B6B6B;
+  --color-error: #B42318;
+  --color-success: #2D6A4F;
+}
+body { margin: 0; background: var(--color-bg); color: var(--color-ink); font-family: Menlo, Consolas, monospace; font-size: 14px; }
+button:not(:disabled) { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

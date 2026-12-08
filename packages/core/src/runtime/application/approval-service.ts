@@ -6,7 +6,7 @@
  */
 
 import type { ApprovalStore, CheckpointStore, Clock, ExternalPermissionProjector, TranscriptStore, TurnStore } from "../ports";
-import { TASK_EXTERNAL_FILE_SET_CONSTRAINT, TASK_FILE_SET_CONSTRAINT, isExternalTaskFileSetConstraint, isTaskFileSetConstraint, type ApprovalDecision, type PersistentGrant, type SubmitApprovalInput } from "../domain/approval";
+import { isViteBuildConstraint, TASK_EXTERNAL_FILE_SET_CONSTRAINT, TASK_FILE_SET_CONSTRAINT, isExternalTaskFileSetConstraint, isTaskFileSetConstraint, type ApprovalDecision, type PersistentGrant, type SubmitApprovalInput } from "../domain/approval";
 import { AgentRuntimeError } from "../protocol";
 import { externalRuleCoversRule, formatExternalFileRule, isExternalFileConstraint, classifyExternalRestriction, normalizeComparablePath } from "../domain/external-permissions";
 import type { ExternalFileApproval } from "../domain/external-permissions";
@@ -20,6 +20,14 @@ import { startBackgroundJobSchema } from "../../internal/tools/builtins/start-ba
 import { createWriteFileTool } from "../../internal/tools/builtins/write-file-tool";
 import { createEditFileTool } from "../../internal/tools/builtins/edit-file-tool";
 import type { TurnExecutionView } from "./turn/turn-execution-view";
+
+/** 从 Core 自签的读取约束提取精确投影规则，文件名和数量均来自本次请求。 */
+function readCommandRules(constraint:string){
+  const match=/^cmd:read:[a-f0-9]{64}:(\[.*\])$/.exec(constraint);
+  if(!match)return [];
+  const paths:unknown=JSON.parse(match[1]);
+  return Array.isArray(paths) && paths.every(function file(p){return typeof p==="string";})?paths.map(function rule(p){return "Read("+p+")";}):[];
+}
 
 /** ApprovalService 所需的 Runtime-owned 状态端口；宿主不参与冻结凭证解析。 */
 export interface ApprovalServiceDependencies {
@@ -167,10 +175,17 @@ export function createApprovalService(dependencies: ApprovalServiceDependencies)
       throw new AgentRuntimeError("APPROVAL_MISMATCH", "allow_workspace 缺少 Runtime 冻结的 workspaceRoot");
     }
 
+    const reads=readCommandRules(approval.constraint??"");
+    if(reads.length && input.decision!=="deny" && dependencies.externalRuleProjector){
+      const current=await dependencies.externalRuleProjector.read(turn.frozenRunConfig.workspaceRoot!);
+      const limits=input.decision==="allow_once"?current.deny:[...current.deny,...(current.ask??[])];
+      if(current.restricted || reads.some(function restricted(rule){return limits.some(function covers(limit){return externalRuleCoversRule(limit,rule);});}))throw new AgentRuntimeError("APPROVAL_MISMATCH","文件读取规则已收紧，请重新发起审批");
+    }
     const now = dependencies.clock.timestamp();
     // Talk-Plan1013 Stage5 R2：外部文件审批落存可验证冻结身份与 TTL，复用 external_execution_request
     // 的同一存储底座（decisions.jsonl + withFileLock），独立 recordType 不与 execution 记录混淆。
-    const fileConstraint = isExternalFileConstraint(approval.constraint) ? approval.constraint : undefined;
+    // 构建与文件审批使用同一原子消费记录；工作区 grant 仍按各自 constraint 独立保存。
+    const fileConstraint = isExternalFileConstraint(approval.constraint) || (isViteBuildConstraint(approval.constraint) || approval.constraint?.startsWith("cmd:read:")) ? approval.constraint : undefined;
     if (fileConstraint) {
       const frozen: ExternalFileApproval = {
         recordType: "external_file_request",
@@ -184,7 +199,7 @@ export function createApprovalService(dependencies: ApprovalServiceDependencies)
         expiresAt: approval.expiresAt,
       };
       if (!Number.isFinite(Date.parse(frozen.expiresAt)) || !(await dependencies.approvalStore.saveFileApproval?.(frozen))) {
-        throw new AgentRuntimeError("APPROVAL_MISMATCH", "外部文件审批缺少有效 TTL 或无法冻结身份");
+        throw new AgentRuntimeError("APPROVAL_MISMATCH", "审批缺少有效 TTL 或无法冻结目标身份");
       }
     }
     // R1：降级（无沙箱直执）审批同样落存可验证冻结身份与 TTL，复用同一授权存储底座、
@@ -261,9 +276,9 @@ export function createApprovalService(dependencies: ApprovalServiceDependencies)
       // Talk-Plan1013 Stage 2（Plan 16.4）：外部修改的 allow_workspace 走"先 grant 后投影"。
       // 投影失败不回滚批准：grant 标记 pending，双边不一致时不自动放行（fail-safe），
       // 返回的 projection 字段让宿主区分"批准成功"与"记住失败"。
-      if (input.decision === "allow_workspace" && (isExternalFileConstraint(constraint) || execution)) {
+      if (input.decision === "allow_workspace" && (reads.length || isExternalFileConstraint(constraint) || execution)) {
         const workspaceRoot = turn.frozenRunConfig.workspaceRoot!;
-        const externalRule = execution ? `Write(${execution.target.canonicalTarget})` : formatExternalFileRule(approvalEvent.toolName, constraint);
+        const externalRule = reads[0] ?? (execution ? `Write(${execution.target.canonicalTarget})` : formatExternalFileRule(approvalEvent.toolName, constraint));
         await dependencies.approvalStore.savePersistentGrant({
           scope: "allow_workspace",
           workspaceRoot,
@@ -278,7 +293,7 @@ export function createApprovalService(dependencies: ApprovalServiceDependencies)
         const projector = dependencies.externalRuleProjector;
         if (projector) {
           try {
-            await projector.project({ workspaceRoot, rule: externalRule, action: "add" });
+            for(const rule of reads.length?reads:[externalRule])await projector.project({ workspaceRoot, rule, action: "add" });
             await dependencies.approvalStore.setGrantProjection({ workspaceRoot, sessionId: input.sessionId, toolName: approvalEvent.toolName, constraint, projection: "synced" });
             approvalDecision.projection = "synced";
           } catch {
@@ -333,6 +348,13 @@ export function createApprovalService(dependencies: ApprovalServiceDependencies)
     const grant = await dependencies.approvalStore.getPersistentGrant(input);
     if (!grant) return false;
     // Talk-Plan1013 Stage 2（Plan 16.4）：非外部约束沿用既有语义（真实审批凭证即权威）。
+    if(input.constraint.startsWith("cmd:read:")){
+      const reads=readCommandRules(input.constraint);
+      const snapshot=await dependencies.externalRuleProjector?.read(input.workspaceRoot);
+      if(!reads.length || !snapshot || snapshot.restricted)return false;
+      const restrictions=[...snapshot.deny,...(snapshot.ask??[])];
+      return reads.every(function allowed(rule){return !restrictions.some(function covers(r){return externalRuleCoversRule(r,rule);}) && (grant.scope==="allow_session" || grant.projection==="synced" && snapshot.allow.includes(rule));});
+    }
     if (!isExternalFileConstraint(input.constraint) && !isExternalExecutionConstraint(input.constraint)) return true;
     if (isExternalExecutionConstraint(input.constraint) && (!matchesExternalExecutionTarget(input.toolName, input.constraint, grant.executionTarget) || grant.externalRule !== `Write(${grant.executionTarget?.canonicalTarget})`)) return false;
     // 外部 grant 的所有 lifetime 均读取最新收窄；缺失投影器不能证明当前 deny/ask。

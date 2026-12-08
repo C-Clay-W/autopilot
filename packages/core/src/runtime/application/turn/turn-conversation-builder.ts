@@ -51,6 +51,12 @@ export function createTurnConversationBuilder(ports: RuntimePorts): TurnConversa
     const candidates = (await ports.turnStore.list(sessionId))
       .filter((turn) => CONVERSATION_BASELINE_STATUSES.has(turn.status))
       .sort((left, right) => right.startedAt - left.startedAt);
+    // 同毫秒的完成轮使用 transcript 的实际追加顺序，保证普通续聊与分叉种子的下一轮一致。
+    if(candidates.length>1 && candidates[0].startedAt===candidates[1].startedAt){
+      const order=new Map<string,number>();
+      for(const envelope of await ports.transcriptStore.getEvents(sessionId))if(!order.has(envelope.turnId))order.set(envelope.turnId,order.size);
+      candidates.sort(function recent(a,b){return b.startedAt-a.startedAt || (order.get(b.id)??-1)-(order.get(a.id)??-1);});
+    }
     for (const turn of candidates) {
       const checkpoint = await ports.checkpointStore.getByTurn(sessionId, turn.id);
       if (!checkpoint || checkpoint.turnId !== turn.id) continue;

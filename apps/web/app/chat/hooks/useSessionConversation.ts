@@ -317,7 +317,7 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
             setLoading(false);
             return false;
           }
-          setReadOnlyReason(failure.error || "无法读取此会话，请检查其归属与工作区状态");
+          setReadOnlyReason(isChat ? failure.error || "无法读取此会话，请检查其归属与工作区状态" : undefined);
           setHistoryReady(false);
           setMessages([]);
           setSessionMeta(null);
@@ -325,10 +325,10 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
           clearActiveTurn();
           setLoading(false);
           // 首次恢复失败自动再次获取历史；穷尽后保留提示，不让会话静默空白。
-          if (!canRetry || !scheduleHistoryAutoRetry(sid, observation)) {
+          if (!isChat || !canRetry || !scheduleHistoryAutoRetry(sid, observation)) {
             const retryCount = historyAutoRetryRef.current?.sid === sid ? historyAutoRetryRef.current.count : 0;
             console.warn("[useSessionConversation] History load failed", { phase: "http", status: res.status, sessionId: sid, retryCount });
-            setHistoryError({ phase: "http", status: res.status, message: failure.error || `历史记录加载失败（HTTP ${res.status}）`, manualRetry: false });
+            setHistoryError({ phase: "http", status: res.status, message: failure.error || `历史记录加载失败（HTTP ${res.status}）`, manualRetry: !isChat });
           }
           return false;
         }
@@ -366,7 +366,7 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
       setActivity(Number.isFinite(restoredStart) && restoredActiveOperation ? { turnId: restoredPresentation.turnId, startedAt: restoredStart, phase: "waiting", lastProgressAt: Date.now(), hasActiveTool: restoredActiveOperation.kind === "tool", stallable: false } : undefined);
       const restoredPins = (data.meta as SessionMeta).pinnedSkills ?? [];
       setPinnedSkills(restoredPins);
-      if (!observation || sessionMetaIdRef.current !== sid) setSelectedSkills(restoredPins.map((skill) => ({ skillRef: skill.skillRef, pinned: true })));
+      if (sessionMetaIdRef.current !== sid) setSelectedSkills(restoredPins.map((skill) => ({ skillRef: skill.skillRef, pinned: true })));
       manager.updateRuntimeState(createWorkspaceSessionKey(workspaceId, sid), data.meta.runtimeStatus, data.meta.activeTurnId ?? agent?.turnId);
       const continuationPending = Boolean(agent?.continuation && ["pending", "claimed", "executing"].includes(agent.continuation.state));
       const continuationUnconfirmed = (agent?.status === "awaiting_approval" || agent?.status === "awaiting_user_input") && agent.continuation?.failureCode === "BOUNDARY_CHANGED";
@@ -375,23 +375,23 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
         : undefined;
       const mapped: Message[] = data.messages.map(function mapMessage(m) { return { ...mapHistoryMessage(m, agent, recoverableTurnId), ...(m.turnId === agent?.turnId && agent?.requestId ? { questionRequestId: agent.requestId } : {}) }; });
       const restoredPendingInputs = (data.pendingInputs as PendingAgentInput[] | undefined) ?? [];
-      const restoredTurnId = isChat ? data.meta.activeTurnId : typeof data.turnId === "string" ? data.turnId : restoredPresentation.turnId;
+      const restoredTurnId = data.meta.activeTurnId ?? (typeof data.turnId === "string" ? data.turnId : restoredPresentation.turnId);
       const chatTurnRunning = isChat && data.meta.runtimeStatus === "running" && Boolean(restoredTurnId) && !data.readOnlyReason;
-      const hasRestoredActiveTurn = chatTurnRunning || Boolean(restoredActiveOperation && restoredTurnId && (!agent?.execution || agent.execution === "active"));
+      const hasRestoredActiveTurn = chatTurnRunning || (!isChat && !data.readOnlyReason && data.execution?.execution === "active") || (!data.execution && Boolean(restoredActiveOperation && restoredTurnId && (!agent?.execution || agent.execution === "active")));
       if (isChat) setChatObservation(chatTurnRunning ? { turnId: restoredTurnId!, cursor: restoredPresentation.lastSeqByTurn[restoredTurnId!] ?? 0 } : null);
       setPendingInputs(restoredPendingInputs);
       pendingInputsRef.current = restoredPendingInputs;
-      joinedInputIdsRef.current = new Set(restoredPresentation.items.flatMap(function consumed(item) { return item.kind === "input_notice" && item.state !== "queued" ? [item.inputId] : []; }));
+      joinedInputIdsRef.current = new Set(restoredPresentation.items.flatMap(function consumed(item) { return item.kind === "input_notice" && item.state === "consumed" ? [item.inputId] : []; }));
       historyInputIdsRef.current = new Set(data.messages.flatMap(function queued(message) { return message.role === "user" && message.turnId && message.clientRecordId?.startsWith("input:") ? [message.clientRecordId.slice(6)] : []; }));
       for (const inputId of historyInputIdsRef.current) joinedInputIdsRef.current.add(inputId);
-      setInputDeliveryNotice(null);
+      if(!observation)setInputDeliveryNotice(null);
       setResumePendingSessionId(!observation && !isChat && !data.readOnlyReason && data.canAutoStartNext === true && restoredPendingInputs.length > 0 ? sid : null);
       if ((agent?.status === "awaiting_approval" && agent.approvalId && (!agent.interactionState || agent.interactionState === "pending")) || agent?.status === "awaiting_user_input") {
         setLoading(false);
         if (agent.status === "awaiting_approval") markAwaitingApproval(sid, agent.turnId, agent.approvalId);
         else markAwaitingUserInput(sid, agent.turnId, agent.requestId);
         if (!mapped.some((message) => message.role === "assistant" && message.turnId === agent.turnId)) mapped.push({ id: `agent-turn-${agent.turnId}`, role: "assistant", content: "", createdAt: Date.parse(restoredPresentation.turnStartedAt[agent.turnId] ?? "") || undefined, turnId: agent.turnId });
-      } else if (hasRestoredActiveTurn) {
+      } else if (hasRestoredActiveTurn && restoredTurnId) {
         activeTurnRef.current = { sessionId: sid, turnId: restoredTurnId! };
         setActiveTurnId(restoredTurnId!);
         setLoading(true);
@@ -422,7 +422,7 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
       if (sessionMetaIdRef.current === sid) {
         const stage = error instanceof HistoryStageError ? error.stage : "mapping";
         console.warn("[useSessionConversation] History load failed", { phase: stage, sessionId: sid });
-        setHistoryError({ phase: stage, message: "历史记录加载失败，请刷新页面重试", manualRetry: true });
+        setHistoryError({ phase: stage, message: "历史记录加载失败", manualRetry: true });
         return false;
       }
       setMessages([]);
@@ -441,16 +441,21 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
       // 首次恢复失败自动再次获取历史；穷尽后保留提示，不让会话静默空白。
       const stage = error instanceof HistoryStageError ? error.stage : "mapping";
       const canRetry = shouldRetryHistoryFailure(stage);
-      if (!canRetry || !scheduleHistoryAutoRetry(sid, observation)) {
+      if (!isChat || !canRetry || !scheduleHistoryAutoRetry(sid, observation)) {
         const retryCount = historyAutoRetryRef.current?.sid === sid ? historyAutoRetryRef.current.count : 0;
         console.warn("[useSessionConversation] History load failed", { phase: stage, sessionId: sid, retryCount });
         const message = canRetry ? "历史记录自动重试后仍未加载成功，请刷新页面重试" : "历史记录加载失败，请刷新页面重试";
-        setHistoryError({ phase: stage, message, manualRetry: false });
+        setHistoryError({ phase: stage, message: isChat ? message : "历史记录加载失败", manualRetry: !isChat });
       }
       return false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- controller 以当前已挂载 Session 为键，不能因父级重渲染重新触发 History。
   }, [notifyNewProgress, workspaceId]);
+
+  /** 从已应用的持久快照续读同一回合，跨执行段时不重放旧暂停。 */
+  function readTurnCursor(sid: string, turnId: string): number {
+    return streamSeqRef.current[JSON.stringify([workspaceId, sid, turnId])] ?? 0;
+  }
 
   /** 新运行事实统一撤下本Turn旧恢复标记；accepted响应不调用这里。 */
   function markRunning(sid: string, turnId: string): void {
@@ -459,7 +464,7 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
     awaitingUserInputRef.current = false;
     setLoading(true);
     manager.updateRuntimeState(createWorkspaceSessionKey(workspaceId, sid), "running", turnId);
-    setMessages(function resumed(current) { return current.map(function target(item) { return item.role === "assistant" && item.turnId === turnId ? { ...item, activity: "answer", canContinue: false, recoveryError: undefined, termination: undefined, stopState: undefined, questionRequestId: undefined } : item; }); });
+    setMessages(function resumed(current) { return current.map(function target(item) { return item.role === "assistant" && item.turnId === turnId ? { ...item, activity: "answer", canContinue: false, recoveryError: undefined, termination: undefined, stopState: undefined, manualStop: undefined, questionRequestId: undefined } : item; }); });
   }
 
   /** 将 Agent SSE 交给共享 Presentation reducer；页面只处理连接、队列和终态控制。 */
@@ -497,7 +502,9 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
       setMessages((current) => current.map((message) => message.id === messageId ? { ...message, turnId, activity: "answer" } : message));
     }
     if (turnId && !cancelled && ["turn_started", "step_started", "tool_call", "tool_result", "answer", "reasoning_summary"].includes(String(data.type))) markRunning(sid, turnId);
+    if(terminal && data.promptStop===true)void loadHistory(sid);
     if (data.type === "turn_started") {
+      if(typeof data.modelChange==="string") setMessages(function annotate(current){return current.map(function own(m){return m.id===messageId ? {...m,modelChange:String(data.modelChange)} : m;});});
       manager.updateRuntimeState(sessionKey, "running", turnId);
       // 新 Turn 开始即视为用户活动，清除上一轮残留的 History 错误条。
       setHistoryError(null);
@@ -546,14 +553,14 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
     setActivity((current) => reduceWebActivityState(current, data));
     setPresentation((current) => reduceWebPresentationEvent(current, data, sid));
     if ((data.type === "input_joined" || data.type === "input_consumed") && typeof data.inputId === "string") {
-      removeConsumedPendingInput(data.inputId);
+      if(data.type==="input_consumed")removeConsumedPendingInput(data.inputId);
       // 实时协作输入正文和来源只能从受信Inbox历史恢复，SSE不接受客户端自报来源。
-      if (data.type === "input_joined") void loadHistory(sid, undefined, true);
+      if (data.type === "input_consumed" || data.type==="input_joined") void loadHistory(sid, undefined, true);
     }
     if (data.type === "approval_required" && turnId) {
       const approval = (data.result as { approval?: { approvalId?: unknown } } | undefined)?.approval;
       markAwaitingApproval(sid, turnId, typeof approval?.approvalId === "string" ? approval.approvalId : undefined);
-      setMessages(function newApproval(current) { return current.map(function target(item) { return item.turnId === turnId ? { ...item, activity: undefined, canContinue: false, recoveryError: undefined, termination: undefined, stopState: undefined } : item; }); });
+      setMessages(function newApproval(current) { return current.map(function target(item) { return item.turnId === turnId ? { ...item, activity: undefined, canContinue: false, recoveryError: undefined, termination: undefined, stopState: undefined, manualStop: undefined } : item; }); });
       setLoading(false);
     }
     if (data.type === "question_required" && turnId) {
@@ -569,12 +576,14 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
       const canContinue = !isChat
         && termination?.recoverable === true
         && (data.type === "turn_interrupted" || data.type === "turn_limit_reached");
-      setMessages((current) => current.map((message) => message.id === messageId ? {
+      setMessages((current) => current.map((message) => message.id === messageId || (!isChat && turnId && message.role === "assistant" && message.turnId === turnId) ? {
         ...message,
         activity: undefined,
+        ...(!isChat && Array.isArray(data.createdThreads) ? { createdThreads: data.createdThreads as Message["createdThreads"] } : {}),
         canContinue,
         recoveryError: undefined,
         stopState: undefined,
+        manualStop: data.type === "turn_interrupted" && (message.stopState === "stopped" || message.manualStop) ? true : undefined,
         // 新终态整体覆盖旧 termination：完成/失败不带 termination 时清掉上一段恢复留下的旧停止提示（P17 问题2）。
         termination,
       } : message));
@@ -673,7 +682,7 @@ export function useSessionConversation({ workspaceId, sessionId, isChat, active 
     setTransportState,
     markAwaitingUserInput,
     clearActiveTurn,
-    loadHistory,
+    loadHistory, readTurnCursor,
     consumeAgentStream,
   };
 }

@@ -42,6 +42,7 @@ export interface RuntimePorts {
   sessionStore: SessionStore;
   threadStore: ThreadStore;
   checkpointStore: CheckpointStore;
+  sessionForkStore?: import("./session-fork-store").SessionForkStore;
   transcriptStore: TranscriptStore;
   credentialStore: CredentialStore;
   projectStore: ProjectStore;

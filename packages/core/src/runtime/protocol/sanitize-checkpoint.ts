@@ -159,9 +159,14 @@ function sanitizeContextUsageEvent(event: AgentLoopEvent): AgentLoopEvent {
   if (event.type !== "context_usage_updated") return event;
   const usage = projectPublicContextUsage(event.usage);
   const turnUsage = event.turnUsage === undefined ? undefined : projectPublicTurnUsageSummary(event.turnUsage);
-  if (usage === event.usage && turnUsage === event.turnUsage) return event;
+  const { manualCompactTokens, ...rest } = event;
+  const counts = event.manualCompacted && manualCompactTokens &&
+    Number.isSafeInteger(manualCompactTokens.before) && manualCompactTokens.before >= 0 &&
+    Number.isSafeInteger(manualCompactTokens.after) && manualCompactTokens.after >= 0
+    ? { before: manualCompactTokens.before, after: manualCompactTokens.after } : undefined;
   return {
-    ...event,
+    ...rest,
+    ...(counts ? { manualCompactTokens: counts } : {}),
     usage,
     ...(turnUsage === undefined ? {} : { turnUsage }),
   };
@@ -202,10 +207,13 @@ function sanitizeSessionImageFallback(event: AgentLoopEvent): AgentLoopEvent {
   if (result.status === "success") return { type: "tool_result", ...base, retryCount: event.retryCount, summary: "会话图片分析完成", result: { status: "success", callId: event.callId, toolName: event.toolName, output: { analyzed: true }, meta: meta!, display } };
   if (result.status === "approval_required") return sanitizeSessionImageFallback({ type: "approval_required", ...base, result });
   if (result.status === "question_required") return { type: "tool_result", ...base, retryCount: event.retryCount, summary: "会话图片分析失败", result: { status: "error", callId: event.callId, toolName: event.toolName, error: { code: "TOOL_EXECUTION_FAILED", message: "会话图片分析失败" }, display } };
-  const code = Object.values(TOOL_ERROR_CODES).find(function known(item) { return item === result.error.code; }) ?? "TOOL_EXECUTION_FAILED";
-  const error = { code, message: "会话图片分析失败" };
-  if (result.status === "cancelled" || result.status === "timeout") return { type: "tool_result", ...base, retryCount: event.retryCount, summary: "会话图片分析未完成", result: { status: result.status, callId: event.callId, toolName: event.toolName, error, meta: meta!, interruption: { phase: result.interruption.phase, normalizedInputHash: result.interruption.normalizedInputHash, sideEffectState: result.interruption.sideEffectState, safeToRetry: result.interruption.safeToRetry, reason: "会话图片分析未完成" }, display } };
-  return { type: "tool_result", ...base, retryCount: event.retryCount, summary: "会话图片分析失败", result: { status: result.status, callId: event.callId, toolName: event.toolName, error, ...(meta ? { meta } : {}), display } } as AgentLoopEvent;
+  const failed = result.status === "error" || result.status === "timeout";
+  const summary = failed ? "视觉理解失败" : result.status === "cancelled" ? "会话图片分析未完成" : "会话图片分析被拒绝";
+  const code = failed ? "IMAGE_VISION_FAILED" : Object.values(TOOL_ERROR_CODES).find(function known(item) { return item === result.error.code; }) ?? "TOOL_EXECUTION_FAILED";
+  const error = { code, message: summary };
+  const failureDisplay = { ...display, summary };
+  if (result.status === "cancelled" || result.status === "timeout") return { type: "tool_result", ...base, retryCount: event.retryCount, summary, result: { status: result.status, callId: event.callId, toolName: event.toolName, error, meta: meta!, interruption: { phase: result.interruption.phase, normalizedInputHash: result.interruption.normalizedInputHash, sideEffectState: result.interruption.sideEffectState, safeToRetry: result.interruption.safeToRetry, reason: summary }, display: failureDisplay } };
+  return { type: "tool_result", ...base, retryCount: event.retryCount, summary, result: { status: result.status, callId: event.callId, toolName: event.toolName, error, ...(meta ? { meta } : {}), display: failureDisplay } } as AgentLoopEvent;
 }
 
 /** 只保留稳定错误码或 Core 固定文案；其他内容统一降级，避免 Provider 文本流出。 */
@@ -238,8 +246,13 @@ function sanitizeExternalError(value: string): string {
     "模型输出连续截断，已达到最大恢复次数",
     "上下文溢出后已完成一次压缩重试，compact 熔断器已阻止重复请求",
     "reactive compact 失败，已熔断以避免重复请求",
+    "compact 摘要输入超过模型窗口，无法继续裁剪；原上下文已保留",
+    "compact 后上下文仍超过目标预算",
+    "compact 摘要为空或超过安全长度",
+    "compact 摘要采样器不允许工具调用",
     "视觉分析工具不可用，无法处理图片",
     "图片视觉分析失败，无法继续处理",
+    "视觉理解失败",
     "会话图片不可用或已损坏",
     "Agent Loop 执行失败",
   ];
@@ -331,6 +344,23 @@ export function sanitizeEventForExternal(event: AgentLoopEvent | AgentEvent): Ag
   if (event.type === "thread_wait") {
     const valid = ["waiting", "processing", "none"].includes(event.phase) && [event.pending, event.running, event.approvals].every(function bounded(value) { return Number.isSafeInteger(value) && value >= 0 && value <= 8; }) && event.running + event.approvals <= event.pending;
     return { type: "thread_wait", turnId: event.turnId, phase: valid ? event.phase : "none", pending: valid ? event.pending : 0, running: valid ? event.running : 0, approvals: valid ? event.approvals : 0 };
+  }
+  if (event.type === "tool_result" && event.result.status === "error" && event.result.error.code === "FILE_NOT_READ") {
+    const result = event.result;
+    const message = result.error.message;
+    const unread = event.toolName === "edit_file" && /^先用 read_file 读取 ([^\r\n]+) 的待改范围，再用 edit_file 提交该范围内的精确文本$/u.exec(message);
+    const relative = unread ? unread[1].replace(/\\/g, "/") : undefined;
+    // 旧版缺读失败早于 display 生成，只恢复安全相对名称，原因始终使用固定文案。
+    const target = result.display?.target ?? (relative && relative.length <= 256 &&
+      !/(?:secret|token|key|credential|password|authorization)/i.test(relative) &&
+      relative.split("/").every(function safe(part) { return /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*$/u.test(part); }) ? relative : undefined);
+    const missing = (event.toolName === "read_file" && message === "文件不存在") ||
+      (event.toolName === "edit_file" && message === "edit_file 只能编辑已存在文件");
+    const unobserved = event.toolName === "edit_file" && (unread || message === "编辑前必须先 read_file 定位到目标范围" ||
+      /^目标行 \d+-\d+ 不在已读取范围内。请用 read_file 读取包含第 \d+-\d+ 行的区域后再编辑。$/u.test(message));
+    const summary = missing ? "文件不存在" : unobserved ? "需先读取目标文件的待改范围"
+      : (event.toolName === "read_file" || event.toolName === "edit_file") && message === "仅允许读取或写入普通文件" ? "目标不是普通文件" : undefined;
+    if (summary) event = { ...event, result: { ...result, display: { ...result.display, titleKey: result.display?.titleKey ?? "tool.other.failed", target, summary } } };
   }
   const internalEvent = event as AgentLoopEvent;
   const safeEvent = sanitizeSessionImageFallback(sanitizeUiDocumentEvent(sanitizeContextUsageEvent(sanitizeWebToolResult(sanitizeRenderUiToolResult(sanitizeTodoToolResult(sanitizeTerminalFailureDiagnostic(internalEvent)))))));

@@ -14,6 +14,9 @@ export interface CheckpointStore {
   /** 从 Core 私有历史读取指定 Turn 最近一次 checkpoint；不经公开 transcript 投影。 */
   getByTurn(sessionId: string, turnId: string): Promise<AgentCheckpoint | null>;
 
+  /** 正向读取每轮第一份运行与完成快照，保留终态后 compact 之前的边界。 */
+  readForkBoundaries?(sessionId: string): Promise<Map<string, { initial?: AgentCheckpoint; completed?: AgentCheckpoint }>>;
+
   /** 保存 checkpoint。 */
   save(sessionId: string, checkpoint: AgentCheckpoint): Promise<void>;
 

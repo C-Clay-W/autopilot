@@ -38,7 +38,7 @@ export function formatSyncElapsed(seconds: number): string {
 /** 发送受控消息后重置 textarea 的内联高度，因为清空 value 不会触发 onInput。 */
 export function resetComposerHeight(textarea: HTMLTextAreaElement | null): void {
   if (!textarea) return;
-  textarea.style.height = "45px";
+  textarea.style.removeProperty("height");
 }
 
 /** 区分浏览器网络/SSE 断连与服务端已返回的受控业务失败。 */

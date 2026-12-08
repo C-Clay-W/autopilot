@@ -1,11 +1,11 @@
 // 宿主审批状态测试仅使用假的网页执行器，覆盖真实身份之外的权限规则。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BrowserAccess } from "../src/browser-access";
+import { BrowserAccess } from "../src/main/browser/browser-access";
 import type { BrowserOperation, BrowserRequestAuthorization } from "@autopilot-agent/core";
-import type { BrowserPreferences } from "../src/browser-contract";
-import { OrchestrationBrowser } from "../src/orchestration-browser";
-import type { OrchestrationRun } from "../src/orchestration-store";
+import type { BrowserPreferences } from "../src/shared/browser/browser-contract";
+import { OrchestrationBrowser } from "../src/main/orchestration/orchestration-browser";
+import type { OrchestrationRun } from "../src/main/orchestration/orchestration-store";
 
 test("browser approvals bind a single operation, turn and policy revision", async function permissions() {
   const executed: unknown[] = [];

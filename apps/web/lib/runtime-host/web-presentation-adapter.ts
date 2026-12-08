@@ -32,9 +32,11 @@ export function reduceWebPresentationEvent(state: AgentPresentationState, value:
   if (!input || input.kind !== "runtime_event") return state;
   const event = input.envelope.event;
   const next = reducePresentationInput(state, input);
+  if (next === state) return state;
+  if (event.type === "context_usage_updated" && event.manualCompacted) return appendManualCompact(next, input.envelope);
   if (event.type !== "input_joined" && event.type !== "input_consumed") return next;
   return { ...next, items: next.items.map(function position(item) {
-    return item.kind === "input_notice" && item.inputId === event.inputId && !item.position ? { ...item, position: capturePresentationInputPosition(state, input.envelope.turnId, input.envelope.seq) } : item;
+    return item.kind === "input_notice" && item.inputId === event.inputId && (event.type==="input_consumed" || !item.position) ? { ...item, position: capturePresentationInputPosition(state, input.envelope.turnId, input.envelope.seq) } : item;
   }) };
 }
 
@@ -45,7 +47,23 @@ export function reduceWebTransportEvent(state: AgentPresentationState, transport
 
 /** 使用与 Live 相同的 reducer 重放 Runtime 持久 transcript。 */
 export function replayWebPresentation(envelopes: AgentEventEnvelope[]): AgentPresentationState {
-  return replayPresentationInputs(envelopes.map(function toRuntimeInput(envelope): PresentationInput {
+  const state = replayPresentationInputs(envelopes.map(function toRuntimeInput(envelope): PresentationInput {
     return { kind: "runtime_event", envelope };
   }), createPresentationState());
+  const seen = new Set<string>();
+  const compact = envelopes.filter(function manual({event}) { return event.type === "context_usage_updated" && event.manualCompacted; })
+    .sort(function chronological(a, b) { return a.timestamp.localeCompare(b.timestamp) || a.seq - b.seq; });
+  return compact.reduce(function unique(current, envelope) {
+    const key = envelope.turnId + ":" + envelope.seq;
+    if (seen.has(key)) return current;
+    seen.add(key);
+    return appendManualCompact(current, envelope);
+  }, state);
+}
+
+/** 唯一分割线身份来自 Core 已提交的同轮使用量事件。 */
+function appendManualCompact(state: AgentPresentationState, { event, turnId, seq }: AgentEventEnvelope): AgentPresentationState {
+  if (event.type !== "context_usage_updated" || !event.manualCompacted) return state;
+  const id = "manual-compact:" + turnId + ":" + seq;
+  return { ...state, items: [...state.items, { id, kind: "context_notice", turnId, state: "compacted", trigger: "manual", tokens: event.manualCompactTokens }] };
 }

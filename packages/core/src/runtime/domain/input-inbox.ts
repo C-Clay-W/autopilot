@@ -25,6 +25,9 @@ export function inboxOriginKey(origin?: InboxOrigin): string {
   return origin === undefined || origin.kind === "human" ? "human" : JSON.stringify(["thread", origin.threadId, origin.turnId ?? null, origin.purpose ?? null]);
 }
 
+/** 宿主已选文件的原文展示范围，坐标以 UTF-16 计。 */
+export interface InboxFileMention {path:string;start:number}
+
 /** 一条收件箱输入。 */
 export interface InboxInput {
   /** 输入唯一标识。 */
@@ -39,6 +42,9 @@ export interface InboxInput {
   status: InboxStatus;
   /** 用户输入内容。 */
   content: string;
+  /** 文件摘录已冻结进 content，回放使用原始输入。 */
+  displayContent?: string;
+  fileMentions?: InboxFileMention[];
   /** 宿主生成的幂等键；用于 start_next 重放时保持原有消息身份。 */
   clientMessageId?: string;
   /** 附件引用；由宿主在写入前校验并冻结。 */
@@ -69,6 +75,8 @@ export interface InboxSkillRef {
   skillRef: string;
   skillId: string;
   contentHash: string;
+  /** 可选的用户正文展示位置，执行只使用宿主解析的 Skill 身份。 */
+  mention?: {start:number; label:string};
   arguments?: string;
   pinned?: boolean;
 }
@@ -82,6 +90,9 @@ export interface PostInboxInput {
   turnId?: string;
   delivery: InboxDelivery;
   content: string;
+  /** 文件摘录已冻结进 content，回放使用原始输入。 */
+  displayContent?: string;
+  fileMentions?: InboxFileMention[];
   attachments?: InboxAttachmentRef[];
   selectedSkills?: InboxSkillRef[];
   /** 只能由受信宿主填写；普通正文不能伪造人类批准或其他来源。 */
@@ -101,6 +112,8 @@ export interface DrainInboxInput {
 /** start_next 从同一 Session 按 steer 优先、同类 FIFO 领取一条输入。 */
 export interface ClaimNextInboxInput {
   sessionId: string;
+  /** 自动启动后续回合时只领取 queue，绑定旧轮的引导仍属原轮。 */
+  queueOnly?:boolean;
 }
 
 /** 将已领取的输入绑定到实际启动的新 turn 并标记为 consumed。 */

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "autopilot.work-sample",
+  "version": "0.0.0-dev",
+  "hostApiVersion": 1,
+  "rendererEntry": "./entry.tsx",
+  "permissions": ["replay", "snapshot", "cancel", "observe"],
+  "devOnly": true
+}

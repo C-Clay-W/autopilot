@@ -32,10 +32,11 @@ export function TuiDiffBlock(props: { diff: string; keyPrefix: string; useColor:
 
 /** 将 Core 提供的最终 unified diff 逐行着色，保持与 Web 的 edit_file 展示语义一致。 */
 function renderDiffBlock(props: { diff: string; keyPrefix: string; useColor: boolean }): ReactNode {
+  const lines=props.diff.split("\n");
   return (
     <Box marginLeft={2} marginTop={1} flexDirection="column" borderStyle="single" borderColor={props.useColor ? TUI_ACCENT_COLOR : undefined} paddingX={1}>
       <Text bold color={props.useColor ? TUI_ACCENT_COLOR : undefined}>diff</Text>
-      {props.diff.split("\n").map(function renderDiffLine(line, index) {
+      {lines.slice(0,16).map(function renderDiffLine(line, index) {
         const isAdded = line.startsWith("+") && !line.startsWith("+++");
         const isRemoved = line.startsWith("-") && !line.startsWith("---");
         const isMeta = line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@");
@@ -48,6 +49,7 @@ function renderDiffBlock(props: { diff: string; keyPrefix: string; useColor: boo
               : undefined;
         return <Text key={props.keyPrefix + ":line:" + String(index)} color={props.useColor ? color : undefined} dimColor={props.useColor && isMeta}>{line || " "}</Text>;
       })}
+      {lines.length>16 && <Text>折叠 {lines.length-16} 行 · /history 查看完整 Diff</Text>}
     </Box>
   );
 }

@@ -15,6 +15,8 @@ export interface SessionImageRef {
 
 /** 宿主负责规范化、持久化及每次读取时核验归属和哈希。 */
 export interface SessionImageStore {
+  list?(sessionId: string): Promise<SessionImageRef[]>;
+  copyFrozen?(sourceId: string, childId: string, assets: SessionImageRef[]): Promise<void>;
   put(input: { sessionId: string; name: string; mimeType?: string; bytes: Uint8Array }): Promise<SessionImageRef>;
   read(input: { sessionId: string; id: string }): Promise<{ image: SessionImageRef; bytes: Uint8Array }>;
 }

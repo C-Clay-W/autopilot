@@ -4,7 +4,6 @@
 import { useCallback, useState, useEffect } from "react";
 import type { RefObject } from "react";
 import type { AgentStorageQuotaView } from "../components/StorageQuotaPanel";
-import type { ToolPermissionMode } from "@autopilot-agent/core";
 import { getStoredToggle } from "../chat-page-helpers";
 import type {
   SkillCatalogEntry,
@@ -24,8 +23,6 @@ export function useWorkControls({ isChat, workspaceId, canWriteRef, hasWorkspace
   const [showSources, setShowSources] = useState(false);
   const [showProcess, setShowProcess] = useState(true);
   const [databaseEnabled, setDatabaseEnabled] = useState(false);
-  /** 会话级工具权限模式；默认每次询问，选择随下一个 POST 持久化为该会话的缺省。 */
-  const [permissionMode, setPermissionMode] = useState<ToolPermissionMode>("ask");
   const [databaseSyncing, setDatabaseSyncing] = useState(false);
   const [databaseSyncMessage, setDatabaseSyncMessage] = useState("");
   const [databaseSyncElapsedSeconds, setDatabaseSyncElapsedSeconds] = useState(0);
@@ -142,21 +139,6 @@ export function useWorkControls({ isChat, workspaceId, canWriteRef, hasWorkspace
     return skill?.displayName || skill?.name || skillRef;
   }, [skillCatalog]);
 
-  /** 选择或取消本轮 Skill；固定项取消选择时同时转为待取消固定。 */
-  function toggleSelectedSkill(skillRef: string): void {
-    const existing = selectedSkills.find((skill) => skill.skillRef === skillRef);
-    if (!existing) {
-      setSelectedSkills((current) => [...current, { skillRef }]);
-      return;
-    }
-    if (existing.pinned) {
-      setSelectedSkills((current) => current.map((skill) => skill.skillRef === skillRef ? { ...skill, pinned: false } : skill));
-      setPinnedSkills((current) => current.filter((skill) => skill.skillRef !== skillRef));
-      return;
-    }
-    setSelectedSkills((current) => current.filter((skill) => skill.skillRef !== skillRef));
-  }
-
   /** 切换跨 Turn 固定状态；取消固定仍会让该 Skill 在当前 Turn 生效一次。 */
   function togglePinnedSkill(skillRef: string): void {
     const isPinned = selectedSkills.some((skill) => skill.skillRef === skillRef && skill.pinned);
@@ -174,7 +156,6 @@ export function useWorkControls({ isChat, workspaceId, canWriteRef, hasWorkspace
     showSources, setShowSources,
     showProcess, setShowProcess,
     databaseEnabled, setDatabaseEnabled,
-    permissionMode, setPermissionMode,
     databaseSyncing,
     databaseSyncMessage,
     databaseSyncElapsedSeconds,
@@ -184,7 +165,6 @@ export function useWorkControls({ isChat, workspaceId, canWriteRef, hasWorkspace
     selectedSkills, setSelectedSkills,
     pinnedSkills, setPinnedSkills,
     getSkillDisplayName,
-    toggleSelectedSkill,
     togglePinnedSkill,
     syncDatabase,
   };

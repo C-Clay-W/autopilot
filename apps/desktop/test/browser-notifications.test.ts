@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire } from "node:module";
-import { defaultUiPreferences } from "../src/ui-preferences";
-import { emptyWorkspace, type Workspace } from "../src/workspace";
-import { notificationSnapshot, notifyDesktop, putNotification, removeNotification, subscribeNotifications, taskNotifications } from "../src/desktop-notifications";
+import { defaultUiPreferences } from "../src/shared/ui-preferences";
+import { emptyWorkspace, type Workspace } from "../src/shared/workspace";
+import { notificationSnapshot, notifyDesktop, putNotification, removeNotification, subscribeNotifications, taskNotifications } from "../src/shared/notifications/desktop-notifications";
 
 /** 构造最小宿主事实，原生CLI状态与第三方观察各保留自己的语义。 */
 function workspace(status: "running" | "completed" | "failed", connection: "connected" | "disconnected" = "connected"): Workspace {
@@ -68,7 +68,7 @@ test("global cards use the notification window portal with latest last and busy 
   require.cache[domPath] = { ...oldDom, exports: { ...dom, createPortal: function portal(children: unknown, target: unknown) { portalTarget = target; return children; } } } as NodeModule;
   globalThis.document = { body: {} } as Document;
   try {
-    const { DesktopNotifications, DesktopConfirmation } = require("../src/components/ui/notifications");
+    const { DesktopNotifications, DesktopConfirmation } = require("../src/renderer/components/ui/notifications");
     let denied = 0;
     const request = { group: "notification" as const, lifecycle: "user" as const, id: "approval", title: "待审批", content: react.createElement("button", null, "仅本次"), onDismiss: function deny() { denied++; } };
     DesktopConfirmation(request);

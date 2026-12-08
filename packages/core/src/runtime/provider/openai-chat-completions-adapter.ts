@@ -5,6 +5,7 @@
  * Provider 中立内容块。兼容差异只读取冻结的 protocolProfile，绝不根据 route、模型或 URL 猜测。
  */
 
+import { contextOverflowError } from "./context-overflow";
 import type { AgentModelToolDefinition, AgentSampleResult, AgentSampleUsage } from "../../internal/lib/llm";
 import { AgentSampleError } from "../../internal/lib/llm";
 import { recordPerformanceDiagnostic } from "../../internal/performance-diagnostics";
@@ -22,6 +23,7 @@ export interface CreateOpenAiChatCompletionsSamplerInput {
   baseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
   maxOutputTokens?: number;
   sampleOptions: ModelSampleOptions;
   protocolProfile?: OpenAiChatCompletionsProtocolProfile;
@@ -156,12 +158,6 @@ function normalizeStreamUsage(usage: unknown): AgentSampleUsage | undefined {
   return { inputTokens, outputTokens, contextTokens, ...(typeof reasoningTokens === "number" && Number.isSafeInteger(reasoningTokens) && reasoningTokens >= 0 && reasoningTokens <= outputTokens ? { reasoningTokens } : {}) };
 }
 
-/** 判断 Provider 错误是否是可由 Runtime compact 后重试的上下文溢出。 */
-function isContextOverflowResponse(status: number, body: string): boolean {
-  return (status === 400 || status === 413 || status === 422)
-    && /context[_\s-]?(length|window)|maximum context|too many tokens|token limit/i.test(body);
-}
-
 /** 创建只接收 V2 canonical 的 OpenAI Chat Completions sampler。 */
 export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatCompletionsSamplerInput): ModelSampler {
   const { baseUrl, apiKey, timeoutMs, sampleOptions, behaviorProfile = createDefaultModelBehaviorProfile() } = input;
@@ -187,7 +183,7 @@ export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatComple
       requestTimeout.unref?.();
 
       try {
-        const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        const response = await (input.fetch ?? globalThis.fetch)(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
           body: JSON.stringify(createOpenAiChatCompletionsRequest({ model, messages, tools, sampleOptions: { ...sampleOptions, toolChoice: options.toolChoice }, maxTokens: Math.min(options.maxTokens ?? sampleOptions.maxTokens ?? input.maxOutputTokens ?? 8_192, sampleOptions.maxTokens ?? Infinity, input.maxOutputTokens ?? Infinity), protocolProfile, compatibilityPreset: input.compatibilityPreset, imageData: options.imageData })),
@@ -197,7 +193,8 @@ export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatComple
           const errorBody = await response.text().catch(function ignoreProviderErrorBody() { return ""; });
           if (options.signal?.aborted) throw new DOMException("aborted", "AbortError");
           if (requestTimedOut) throw new AgentSampleError("供应商请求超时", "PROVIDER_TIMEOUT");
-          if (isContextOverflowResponse(response.status, errorBody)) throw new AgentSampleError("模型上下文超过供应商窗口", "CONTEXT_OVERFLOW");
+          const overflow = contextOverflowError(response.status, errorBody);
+          if (overflow) throw overflow;
           const providerHttpStatus = Number.isInteger(response.status) && response.status >= 400 && response.status <= 599 ? response.status : undefined;
           const failure = normalizeProviderHttpFailure(baseUrl, providerHttpStatus, errorBody);
           const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
@@ -228,9 +225,12 @@ export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatComple
           if (!data) return;
           try {
             const payload = JSON.parse(data) as {
+              error?: unknown;
               choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string }>;
               usage?: unknown;
             };
+            const overflow = payload.error && contextOverflowError(undefined, payload.error);
+            if (overflow) throw overflow;
             if (protocolProfile.supportsUsageInStreaming && payload.usage !== undefined && payload.usage !== null) {
               if (usageChunkSeen || (Array.isArray(payload.choices) && payload.choices.length > 1)) usageChunkInvalid = true;
               else {
@@ -260,7 +260,8 @@ export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatComple
               if (call.function?.arguments) current.arguments += call.function.arguments;
               calls.set(index, current);
             }
-          } catch {
+          } catch (error) {
+            if (error instanceof AgentSampleError) throw error;
             malformedPayloadSeen = true;
           }
         }
@@ -321,6 +322,7 @@ export function createOpenAiChatCompletionsSampler(input: CreateOpenAiChatComple
       } finally {
         clearTimeout(requestTimeout);
         options.signal?.removeEventListener("abort", forwardCallerAbort);
+        if (input.fetch) requestController.abort();
       }
     },
   };

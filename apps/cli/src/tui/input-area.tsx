@@ -59,6 +59,7 @@ function getTuiPickerHeight(input: {
 /** 将 prompt 状态、输入分发和 picker 展示隔离到独立子树。 */
 export const TuiInputArea = memo(function TuiInputArea(props: {
   store: CliTuiStore;
+  localCommand?(content:string):boolean;
   parseInput?: import("../controller.js").CliController["parseInput"];
   suggestSlashCommands?: import("../controller.js").CliController["suggestSlashCommands"];
   draftRef?: CliTuiDraftRef;
@@ -89,6 +90,7 @@ export const TuiInputArea = memo(function TuiInputArea(props: {
 }): ReactNode {
   const pickers = props.pickers;
   const { input, cursorIndex, handleInput } = usePromptInput({
+    localCommand:props.localCommand,
     parseInput: props.parseInput,
     draftRef: props.draftRef,
     store: props.store,

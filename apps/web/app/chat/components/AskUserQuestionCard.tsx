@@ -13,8 +13,9 @@ export interface UserQuestionAnswerDraft {
 }
 
 interface AskUserQuestionCardProps {
-  question: UserQuestionItem;
+  question: UserQuestionItem | Pick<UserQuestionItem,"requestId"|"turnId"|"questions">;
   disabled?: boolean;
+  allowSupplement?: boolean;
   onSubmit: (answers: UserQuestionAnswerDraft[]) => Promise<void>;
   onCancel: () => void;
 }
@@ -29,10 +30,10 @@ function createQuestionDraft(): QuestionDraft {
   return { custom: "" };
 }
 
-/** 将当前草稿转换为 Route 所需的互斥单选或补充答案。 */
-function toAnswerDraft(questionId: string, draft: QuestionDraft): UserQuestionAnswerDraft {
-  const custom = draft.custom.trim();
-  return { id: questionId, selected: draft.selected ? [draft.selected] : [], ...(custom ? { custom } : {}) };
+/** 将当前草稿转换为 提交答案，允许补充时保留输入原文。 */
+function toAnswerDraft(questionId: string, draft: QuestionDraft, allowSupplement:boolean): UserQuestionAnswerDraft {
+  const custom = allowSupplement ? draft.custom : draft.custom.trim();
+  return { id: questionId, selected: draft.selected ? [draft.selected] : [], ...(custom.trim() ? { custom } : {}) };
 }
 
 /** 判断草稿是否已经为当前题提供可提交的单选或补充内容。 */
@@ -41,7 +42,7 @@ function hasAnswer(draft: QuestionDraft | undefined): boolean {
 }
 
 /** 渲染可持久化回答前的本地草稿卡；第一个模型选项固定为推荐项。 */
-export default function AskUserQuestionCard({ question, disabled = false, onSubmit, onCancel }: AskUserQuestionCardProps) {
+export default function AskUserQuestionCard({ question, disabled = false, allowSupplement=false, onSubmit, onCancel }: AskUserQuestionCardProps) {
   const identity = JSON.stringify([question.turnId, question.requestId]);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -69,14 +70,14 @@ export default function AskUserQuestionCard({ question, disabled = false, onSubm
     setError("");
   }
 
-  /** 选中一个模型选项，并清除与其互斥的 Other 内容。 */
+  /** 选中一个模型选项，按宿主交互约定保留补充说明。 */
   function selectOption(label: string): void {
-    updateCurrentDraft({ selected: label, custom: "" });
+    updateCurrentDraft({ selected: label, custom: allowSupplement?currentDraft.custom:"" });
   }
 
-  /** 输入 Other 内容时清除模型选项，保证提交 DTO 始终符合单选互斥契约。 */
+  /** 输入补充说明时按宿主约定保留或释放已选项。 */
   function updateCustom(custom: string): void {
-    updateCurrentDraft({ custom, ...(custom.trim() ? {} : { selected: currentDraft.selected }) });
+    updateCurrentDraft({ custom, selected:allowSupplement || !custom.trim()?currentDraft.selected:undefined });
   }
 
   /** 使用方向键在当前问题的互斥选项之间移动，并同步 roving focus。 */
@@ -86,7 +87,8 @@ export default function AskUserQuestionCard({ question, disabled = false, onSubm
     const offset = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
     const nextIndex = (optionIndex + offset + currentQuestion.options.length) % currentQuestion.options.length;
     selectOption(currentQuestion.options[nextIndex].label);
-    document.getElementById(`user-question-option-${question.requestId}-${currentQuestion.id}-${nextIndex}`)?.focus();
+    const root=event.currentTarget.getRootNode();
+    if(root instanceof Document || root instanceof ShadowRoot)root.getElementById(`user-question-option-${question.requestId}-${currentQuestion.id}-${nextIndex}`)?.focus();
   }
 
   /** 按 Tabs 约定切换题目，并把焦点移动到当前激活题签。 */
@@ -97,7 +99,8 @@ export default function AskUserQuestionCard({ question, disabled = false, onSubm
     const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? lastIndex : (index + (event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1) + question.questions.length) % question.questions.length;
     setActiveIndex(nextIndex);
     setError("");
-    document.getElementById(`user-question-tab-${question.requestId}-${question.questions[nextIndex].id}`)?.focus();
+    const root=event.currentTarget.getRootNode();
+    if(root instanceof Document || root instanceof ShadowRoot)root.getElementById(`user-question-tab-${question.requestId}-${question.questions[nextIndex].id}`)?.focus();
   }
 
   /** 提交全部题目的草稿；本地先校验完整性，服务端仍是唯一持久化校验方。 */
@@ -114,7 +117,7 @@ export default function AskUserQuestionCard({ question, disabled = false, onSubm
     setSubmitting(true);
     setError("");
     try {
-      await onSubmit(question.questions.map(function createAnswer(item) { return toAnswerDraft(item.id, drafts[item.id]); }));
+      await onSubmit(question.questions.map(function createAnswer(item) { return toAnswerDraft(item.id, drafts[item.id], allowSupplement); }));
       if (identityRef.current === submittedIdentity) setSaved(true);
     } catch (submitError) {
       if (identityRef.current === submittedIdentity) setError(submitError instanceof Error ? submitError.message : "提交失败，请重试");
@@ -162,9 +165,14 @@ export default function AskUserQuestionCard({ question, disabled = false, onSubm
             );
           })}
         </div>
+        {allowSupplement && currentDraft.selected && <button type="button" className="mt-2 text-xs underline" disabled={isBusy} onClick={function clearSelection(){updateCurrentDraft({custom:currentDraft.custom});}}>清除选择</button>}
         <label className="mt-4 block" htmlFor={`user-question-other-${question.requestId}-${currentQuestion.id}`}>
           <span className="font-semibold">其他 / 补充说明</span>
-          <textarea id={`user-question-other-${question.requestId}-${currentQuestion.id}`} value={currentDraft.custom} disabled={isBusy} onChange={function changeCustom(event) { updateCustom(event.target.value); }} maxLength={2000} rows={3} placeholder="填写后将替代上方选项" className="mt-2 w-full resize-y border-2 border-ink bg-card px-3 py-2 leading-5 outline-none focus:border-accent disabled:cursor-not-allowed disabled:bg-muted" />
+          <textarea id={`user-question-other-${question.requestId}-${currentQuestion.id}`} value={currentDraft.custom} onKeyDown={function submitOnEnter(event){
+            if(event.key!=="Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode===229)return;
+            event.preventDefault();
+            if(!event.repeat && !isBusy)void submitAnswers();
+          }} disabled={isBusy} onChange={function changeCustom(event) { updateCustom(event.target.value); }} maxLength={2000} rows={3} placeholder={allowSupplement?"可单独填写，也可补充所选答案":"填写后将替代上方选项"} className="mt-2 w-full resize-y border-2 border-ink bg-card px-3 py-2 leading-5 outline-none focus:border-accent disabled:cursor-not-allowed disabled:bg-muted" />
         </label>
       </div>
 

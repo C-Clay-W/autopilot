@@ -192,6 +192,7 @@ export interface TurnExecutionCoordinatorDependencies {
 
 /** 执行一次 durable Turn 的完整输入。 */
 export interface TurnExecutionInput {
+  displayPrompt?:string;
   sessionId: string;
   turnId: string;
   frozen: FrozenRunConfig;
@@ -261,6 +262,10 @@ export function createTurnExecutionCoordinator(
         return envelope.turnId === turnId ? Math.max(current, envelope.seq) : current;
       }, 0);
       const turn = await ports.turnStore.get(turnId);
+      if(input.displayPrompt && !seq && isDurable){
+        const history=(session.presentation ??= {messages:[]}).messages;
+        history.push({id:"prompt:"+turnId,role:"user",turnId,content:input.displayPrompt,createdAt:turn?.startedAt ?? ports.clock.now()});
+      }
       await ports.sessionStore.save({ ...session, status: "running", activeTurnId: turnId, updatedAt: ports.clock.now() });
       sessionPublished = true;
       if (turn) await ports.turnStore.save({ ...turn, status: "running", completedAt: undefined });
@@ -284,6 +289,7 @@ export function createTurnExecutionCoordinator(
     let latestCheckpoint: AgentCheckpoint | undefined;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     let heartbeatWrite = Promise.resolve();
+    let queuedSnapshots=0;
     let checkpointWrite = Promise.resolve();
     let highestCheckpointBoundary = -1;
     let boundaryCommitted = false;
@@ -302,20 +308,31 @@ export function createTurnExecutionCoordinator(
         // 审批/回答暂停仍属本回合；撤销失败也必须继续释放 Core 执行租约。
         !["awaiting_approval", "awaiting_user_input"].includes(checkpoint.status) ? agentOptions.browser?.endTurn({ sessionId, turnId }) : Promise.resolve(),
       ]);
-      if (activeTurns.get(turnId) === abortController) activeTurns.delete(turnId);
-      await leaseCoordinator.release(sessionId, lease);
+      try{
+        if(["completed","failed","interrupted"].includes(checkpoint.status) && isDurable){
+          const inputs=await ports.inputInbox.list({sessionId});
+          for(const i of inputs)if(i.turnId===turnId && i.delivery==="steer" && i.status==="pending")await ports.inputInbox.cancel(i.inputId);
+        }
+      }finally{
+        if(activeTurns.get(turnId)===abortController)activeTurns.delete(turnId);
+        await leaseCoordinator.release(sessionId, lease);
+      }
       const failure = writes.find(function failed(write) { return write.status === "rejected"; });
       if (failure?.status === "rejected") throw failure.reason;
     }
 
     /** 将 checkpoint 经 V2 校验后写入 durable Store，禁止旧 schema 回流。 */
     async function saveCheckpoint(checkpoint: AgentCheckpoint): Promise<void> {
-      const normalized = normalizeCheckpointForStorage(structuredClone(checkpoint));
-      const boundary = normalized.lease?.safeBoundarySeq ?? -1;
+      const boundary = checkpoint.lease?.safeBoundarySeq ?? -1;
       if (boundary < highestCheckpointBoundary) return;
       highestCheckpointBoundary = boundary;
+      const normalized = normalizeCheckpointForStorage(structuredClone(checkpoint));
+      const queuedAt=performance.now();queuedSnapshots++;
       const write = checkpointWrite.then(async function writeCheckpoint() {
-        await ports.checkpointStore.save(sessionId, normalized);
+        const start=performance.now();
+        recordPerformanceDiagnostic("checkpoint_wait","save",start-queuedAt,{queuedSnapshots});
+        try{await ports.checkpointStore.save(sessionId, normalized);}
+        finally{queuedSnapshots--;recordPerformanceDiagnostic("checkpoint_write","save",performance.now()-start);}
       });
       checkpointWrite = write.catch(function keepCheckpointQueueOpen() { return undefined; });
       await write;
@@ -437,12 +454,12 @@ export function createTurnExecutionCoordinator(
       }
 
       if (isDurable) {
+        let heartbeatPending=false;
         heartbeatTimer = setInterval(() => {
           const checkpoint = latestCheckpoint;
-          if (!checkpoint || checkpoint.status !== "running") return;
-          const heartbeatCheckpoint: AgentCheckpoint = { ...checkpoint, lease: { ...lease, heartbeatAt: ports.clock.now(), safeBoundarySeq: seq } };
-          latestCheckpoint = heartbeatCheckpoint;
-          finalCheckpoint = heartbeatCheckpoint;
+          if (heartbeatPending || !checkpoint || checkpoint.status !== "running") return;
+          heartbeatPending=true;
+
           heartbeatWrite = heartbeatWrite.then(async () => {
             const now = ports.clock.now();
             const heartbeatLease = { ...lease, heartbeatAt: now, safeBoundarySeq: seq };
@@ -453,8 +470,13 @@ export function createTurnExecutionCoordinator(
             }
             lease.heartbeatAt = now;
             lease.safeBoundarySeq = seq;
-            await saveCheckpoint({ ...heartbeatCheckpoint, lease: heartbeatLease });
-          }).catch(() => undefined);
+            // 续租只更新最新安全边界，等待心跳期间已经推进或终止的旧正文不可回写。
+            if(latestCheckpoint?.status==="running"){
+              latestCheckpoint={...latestCheckpoint,lease:{...heartbeatLease,safeBoundarySeq:latestCheckpoint.lease?.safeBoundarySeq ?? 0}};
+              finalCheckpoint=latestCheckpoint;
+              await saveCheckpoint(latestCheckpoint);
+            }
+          }).catch(() => undefined).finally(function done(){heartbeatPending=false;});
         }, AGENT_LEASE_HEARTBEAT_MS);
       }
 

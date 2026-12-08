@@ -12,6 +12,16 @@ export function mapHistoryMessage(message: WebSessionMessageDto, agent: SessionA
     role: message.role === "tool" ? "assistant" : message.role,
     // 持久化投影可能同时包含已完成 segments 和最后一段 content；两者都必须保留。
     content: message.content,
+    createdThreads: message.createdThreads,
+    inherited:message.inherited,
+    frozenReply:message.inherited?message.frozenReply:undefined,
+    inheritedDiffs:message.inherited?message.editDiffs:undefined,
+    frozenEdits:message.inherited?message.frozenEdits:undefined,
+    artifacts:message.artifacts,fileMentions:message.fileMentions,editableAfterStop:message.editableAfterStop, selectedSkills:message.selectedSkills,
+    ...(message.inherited && !message.frozenReply?{processSteps:[...(message.turnSegments??[]).flatMap(s=>[...(s.content?[{stage:"answer",message:s.content}]:[]),...s.processSteps]),...(message.processSteps??[]),...(message.editDiffs??[]).map(d=>({stage:"diff",message:d.filePath+"\n"+d.diff}))] as Message["processSteps"]}:{}),
+    forkTurnId:message.forkTurnId,
+    modelChange:message.modelChange,
+    manualStop:message.manualStop,
     failure: normalizePersistedWebTurnFailure(message.failure, message.id)
       ?? (message.role === "assistant" && message.turnId ? getLegacyTurnFailure(message.content, message.id) : undefined),
     termination: agent

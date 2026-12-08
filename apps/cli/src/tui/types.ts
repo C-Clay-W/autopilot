@@ -48,6 +48,8 @@ export interface CliTuiPendingInput {
 
 /** 提交瞬间的本地位置；只引用安全展示节点，不保存附件展开或私有消息。 */
 export interface CliTuiInputPosition {
+  /** 流式回答归档后仍按原模型步骤和过程序号定位字符边界。 */
+  activeAnswer?: { stepId: string; processId: string };
   turnId?: string;
   eventCount: number;
   order?: number;
@@ -105,7 +107,8 @@ export interface CliTuiSnapshot {
 export interface CliTuiStore {
   getSnapshot(): CliTuiSnapshot;
   subscribe(listener: () => void): () => void;
-  recordPrompt(content: string, displayAsActive?: boolean | "history"): string | undefined;
+  recordForkReply(id:string,content:string):void;
+  recordPrompt(content: string, displayAsActive?: boolean | "history", messageId?:string): string | undefined;
   captureInputPosition(): CliTuiInputPosition;
   addPendingPrompt(content: string, input: { inputId: string; delivery: "steer" | "queue" }, position?: CliTuiInputPosition): void;
   rejectPendingPrompt(inputId: string, message: string): void;
@@ -132,6 +135,7 @@ export interface RunCliTuiOptions {
   managedPromptBackground?: boolean;
   controller: CliController;
   /** Project级固定会话目录；选择只变视图，不恢复执行。 */
+  deferRecap?(recap:CliTuiRecap,turnId?:string):void;
   sessionManager?: import("./session-manager.js").CliSessionManager;
   /** 主机已知的只读会话标识；仅用于备用屏退出后的安全摘要。 */
   sessionId?: string;

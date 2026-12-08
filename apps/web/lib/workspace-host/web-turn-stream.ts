@@ -6,9 +6,11 @@
  * 终态事件在宿主完成展示消息持久化后才下发，避免 History 读到空投影。
  */
 
+import { workModelChanges } from "@/lib/runtime-host/work-model-changes";
 import type { AgentEventEnvelope } from "@autopilot-agent/core";
 import type { RuntimePorts } from "@autopilot-agent/core";
 import { toWebAgentEventDto } from "@/lib/runtime-host/web-ui-dto";
+import { readWebCreatedThreads } from "@/lib/runtime-host/web-thread-presentation";
 import { isTerminalTurnEvent, type WebTurnHost } from "./web-turn-host";
 
 /** 观察流的装配参数；全部来自已校验的宿主上下文。 */
@@ -16,6 +18,8 @@ export interface CreateWebTurnStreamInput {
   ports: RuntimePorts;
   /** 本宿主执行的 Turn 才有状态；协作 Runner 或重启后的 Turn 只按持久事件观察。 */
   host?: WebTurnHost;
+  /** 只有 canonical Work Route 传入已通过归属校验的协作范围。 */
+  workScope?: { workspaceId: string; projectId: string };
   /** Chat 使用原执行索引，在宿主写完消息前暂缓发送持久终态。 */
   isExecutionActive?: () => boolean;
   sessionId: string;
@@ -91,7 +95,9 @@ export function createWebTurnStream(input: CreateWebTurnStreamInput): ReadableSt
               terminal = envelope;
               continue;
             }
-            send(toWebAgentEventDto(envelope, input.turnId));
+            const frame=toWebAgentEventDto(envelope,input.turnId);
+            const modelChange=envelope.event.type==="turn_started" && !input.isExecutionActive ? (await workModelChanges(input.ports,input.sessionId)).get(input.turnId) : undefined;
+            send(modelChange ? {...frame,modelChange} : frame);
           }
 
           let handoffPending = false;
@@ -103,7 +109,11 @@ export function createWebTurnStream(input: CreateWebTurnStreamInput): ReadableSt
           }
           const settled = !handoffPending && (record === undefined || record.state === "settled") && !executionActive;
           if (terminal && settled) {
-            send(toWebAgentEventDto(terminal, input.turnId));
+            const createdThreads = input.workScope
+              ? (await readWebCreatedThreads(input.ports, input.workScope, input.sessionId, envelopes.filter(function sameTurn(item) { return item.turnId === input.turnId; })).catch(function unavailable() { return undefined; }))?.get(input.turnId)
+              : undefined;
+            if (cancelled || input.signal.aborted) break;
+            send({...toWebAgentEventDto(terminal,input.turnId),...(record?.promptStop ? {promptStop:true}: {}),...(createdThreads?.length ? {createdThreads} : {})});
             finish();
             return;
           }

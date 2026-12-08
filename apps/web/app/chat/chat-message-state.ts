@@ -6,6 +6,8 @@ export interface RealtimeChatMessage {
   content: string;
   turnId?: string;
   optimistic?: boolean;
+  canContinue?:boolean;
+  inherited?:boolean;
   clientRecordId?: string;
   createdAt?: number;
 }
@@ -15,6 +17,7 @@ export interface RealtimeChatMessage {
  * 已经出现在 History 的乐观消息会被持久化版本替换，避免重复渲染。
  */
 export function mergeHistoryIntoChatMessages<T extends RealtimeChatMessage>(current: readonly T[], history: readonly T[]): T[] {
+  const syntheticRecovery = new Map(history.filter(function synthetic(m){return m.role==="assistant" && m.turnId && m.id===`agent-turn-${m.turnId}` && m.canContinue!==undefined;}).map(function fact(m){return [m.turnId,m.canContinue] as const;}));
   const syntheticHistoryTurns = new Set(history.filter(function synthetic(message) { return message.role === "assistant" && message.turnId && message.id === `agent-turn-${message.turnId}`; }).map(function turn(message) { return message.turnId; }));
   const realTurns = new Set([...current, ...history].filter(function realAssistant(message) { return message.role === "assistant" && message.turnId && message.id !== `agent-turn-${message.turnId}`; }).map(function turn(message) { return message.turnId; }));
   const retainedRealSegments = current.filter(function retainLateHistory(message) { return !message.optimistic && message.role === "assistant" && message.turnId && message.id !== `agent-turn-${message.turnId}` && syntheticHistoryTurns.has(message.turnId) && !history.some(function same(item) { return item.id === message.id; }); });
@@ -24,6 +27,7 @@ export function mergeHistoryIntoChatMessages<T extends RealtimeChatMessage>(curr
   const matchedOptimisticIndexes = new Set<number>();
   const persistedIds = new Set(current.filter(function persisted(message) { return !message.optimistic; }).map(function id(message) { return message.id; }));
   const mergedHistory = history.map(function replaceOptimisticMessage(historyMessage) {
+    if(historyMessage.inherited)return historyMessage;
     if (persistedIds.has(historyMessage.id)) {
       const previous = current.find(function same(message) { return message.id === historyMessage.id; });
       return { ...historyMessage, createdAt: previous?.createdAt ?? historyMessage.createdAt };
@@ -42,9 +46,15 @@ export function mergeHistoryIntoChatMessages<T extends RealtimeChatMessage>(curr
   const stillRealtime = current.filter(function keepUnpersistedOptimisticMessage(message, index) {
     return message.optimistic && !matchedOptimisticIndexes.has(index);
   });
-  return [...mergedHistory, ...stillRealtime, ...retainedRealSegments]
+  const rows=[...mergedHistory, ...stillRealtime, ...retainedRealSegments];
+  const containers=getTurnPresentationMessageIds(rows);
+  return rows.map(function transferRecovery(message){
+    if(message.role!=="assistant" || !message.turnId || !syntheticRecovery.has(message.turnId))return message;
+    return {...message,canContinue:containers.has(message.id) && syntheticRecovery.get(message.turnId)};
+  })
     .map(function retainStableOrder(message, index) { return { message, index }; })
     .sort(function compareCreatedAt(left, right) {
+      if(left.message.inherited || right.message.inherited)return left.message.inherited===right.message.inherited?left.index-right.index:left.message.inherited?-1:1;
       if (left.message.turnId && left.message.turnId === right.message.turnId && left.message.role !== right.message.role) return left.message.role === "user" ? -1 : 1;
       if (left.message.createdAt === undefined || right.message.createdAt === undefined) return left.index - right.index;
       return left.message.createdAt - right.message.createdAt || left.index - right.index;

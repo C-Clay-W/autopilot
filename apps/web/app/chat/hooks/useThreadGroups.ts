@@ -40,10 +40,13 @@ export interface ThreadMembershipSummary {
   allowedTools: string[];
 }
 
+const emptyGroups:ThreadGroupSummary[]=[];
+
 /** 按工作区读取协作组；Chat 或未选工作区时保持为空，不发出请求。 */
 export function useThreadGroups(input: { workspaceId: string; enabled: boolean; refreshKey?: string }) {
   const { workspaceId, enabled, refreshKey } = input;
-  const [groups, setGroups] = useState<ThreadGroupSummary[]>([]);
+  const [snapshot,setSnapshot]=useState<{workspaceId:string;groups:ThreadGroupSummary[]}>({workspaceId:"",groups:[]});
+  const groups=enabled && snapshot.workspaceId===workspaceId?snapshot.groups:emptyGroups;
   const [error, setError] = useState<string | undefined>(undefined);
   const requestEpochRef = useRef(0);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -56,7 +59,7 @@ export function useThreadGroups(input: { workspaceId: string; enabled: boolean; 
     clearTimeout(requestTimerRef.current);
     requestAbortRef.current?.abort();
     if (!enabled || !workspaceId) {
-      setGroups([]);
+      setSnapshot({workspaceId:"",groups:[]});
       setError(undefined);
       recoverableReadRef.current = false;
       return "blocked";
@@ -89,7 +92,7 @@ export function useThreadGroups(input: { workspaceId: string; enabled: boolean; 
         setError("无法读取协作归属");
         return "blocked";
       }
-      setGroups(payload.items);
+      setSnapshot({workspaceId,groups:payload.items});
       setError(undefined);
       recoverableReadRef.current = false;
       return "ready";

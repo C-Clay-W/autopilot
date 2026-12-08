@@ -1,10 +1,10 @@
 // CLI浏览器客户端作为模块连接替身宿主，验证解析与原生会话身份，不运行CLI入口。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BrowserServer } from "../src/browser-server";
-import { BrowserAccess } from "../src/browser-access";
+import { BrowserServer } from "../src/main/browser/browser-server";
+import { BrowserAccess } from "../src/main/browser/browser-access";
 import { createDesktopBrowserCapability, parseBrowserArgs } from "../../cli/src/browser-client";
-import type { BrowserPreferences } from "../src/browser-contract";
+import type { BrowserPreferences } from "../src/shared/browser/browser-contract";
 
 test("CLI browser parser and native transport preserve independent Core session identities", async function client() {
   assert.deepEqual(parseBrowserArgs(["list", "{}"]), { operation: { type: "list" } });

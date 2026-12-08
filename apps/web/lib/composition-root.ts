@@ -28,16 +28,19 @@ import {
   createNodeTrustPolicy,
   createNodeWorkspaceAdapter,
   initializeNodeStateRoot,
+  nodeSystemProxyFetch,
   resolveNodeStateRoot,
 } from "@autopilot-agent/adapters";
 import type { SessionImageAttachment } from "@/lib/session-attachment-store";
 import type { SessionPinnedSkill } from "@/lib/session-store";
 import { createSettingsRunConfig } from "./settings/runtime-settings";
+import { createWorkModelLookup } from "./settings/work-model-menu";
 import { createWorkPreviewService, type WebWorkPreviewService } from "./workspace-host/work-preview-service";
 import { extractWorkPreviewToolFacts } from "./workspace-host/work-preview-facts";
+import { withWebForkEdits } from "./runtime-host/web-fork-edits";
 import { loadCore } from "./core-loader";
 import { getWorkspaceRequestContext } from "./workspace-host/web-workspace-session";
-import { createWebStateRootId, createWebThreadModelCatalog, WEB_THREAD_ALLOWED_TOOLS, WEB_THREAD_PRINCIPAL_ID } from "./workspace-host/web-thread-capability";
+import { createWebStateRootId, workModelCatalog, WEB_THREAD_ALLOWED_TOOLS, WEB_THREAD_PRINCIPAL_ID } from "./workspace-host/web-thread-capability";
 
 /** 将已有通义凭据显式接为 Web 的可选视觉角色，未配置时绝不注册视觉工具。 */
 function createDashScopeVisionFallback(): Partial<RunConfig> {
@@ -85,6 +88,7 @@ function mergeRuntimeDefaults(
 
 /** 浏览器提交的 canonical Skill 选择；正文和路径永远不由浏览器提供。 */
 export interface WebSelectedSkillInput {
+  mention?: {start:number;label:string};
   skillRef: string;
   arguments?: string;
   pinned?: boolean;
@@ -161,7 +165,7 @@ export interface WebCompositionRoot {
   bindThreadsProject(projectId: string): void;
 
   /** Trust 后从 capability catalog 冻结本轮显式选择的 Skill。 */
-  resolveSelectedSkills(selectedSkills: WebSelectedSkillInput[], pinnedSkills: SessionPinnedSkill[]): Promise<{
+  resolveSelectedSkills(selectedSkills: WebSelectedSkillInput[], pinnedSkills: SessionPinnedSkill[],skipUnavailable?:boolean): Promise<{
     skills: WebResolvedSelectedSkill[];
     pinnedSkills: SessionPinnedSkill[];
     diagnostics: string[];
@@ -220,22 +224,23 @@ export function createWebCompositionRoot(
   const stateRootId = createWebStateRootId(stateRoot);
   let runtimePorts: RuntimePorts | undefined;
   let threadsProjectId: string | undefined;
-  let threadModelCatalog: readonly ModelRef[] = [];
   let threadRunnerWake: (() => void) | undefined;
 
   /** 组合当前宿主事实为协作范围；缺少 workspaceId 或 Project 时明确不提供，不猜默认值。 */
-  function currentThreadsCapability(): ThreadsCapability | undefined {
-    if (!options.workspaceId || !threadsProjectId) return undefined;
+  function currentThreadsCapability(modelCatalog?: readonly ModelRef[]): ThreadsCapability | undefined {
+    const settingsWorkspace = trustedSettingsWorkspaceRoot;
+    if (!options.workspaceId || !threadsProjectId || !settingsWorkspace) return undefined;
     return {
       workspaceId: options.workspaceId,
       stateRootId,
       projectId: threadsProjectId,
       allowedTools: WEB_THREAD_ALLOWED_TOOLS,
       executionHost: "web-work-v1",
-      modelCatalog: threadModelCatalog,
+      // 普通回合使用同一份设置快照，人类协作 Route 按调用重读当前目录。
+      get modelCatalog() { return modelCatalog ?? workModelCatalog(settingsLoader.load(settingsWorkspace).settings); },
       humanPrincipalId: WEB_THREAD_PRINCIPAL_ID,
       onThreadCreated: function wakeThreadRunner() { threadRunnerWake?.(); },
-      ...(trustedSettingsWorkspaceRoot ? { handoff: createNodeThreadHandoffWriter({ workspaceRoot: trustedSettingsWorkspaceRoot }) } : {}),
+      handoff: createNodeThreadHandoffWriter({ workspaceRoot: settingsWorkspace }),
     };
   }
 
@@ -243,7 +248,7 @@ export function createWebCompositionRoot(
     ...nodeCapabilityLoader,
 
     loadProvider() {
-      return core.createDefaultModelSamplerFactory();
+      return core.createDefaultModelSamplerFactory({ fetch: nodeSystemProxyFetch });
     },
 
     loadDatabaseSearch() {
@@ -288,9 +293,9 @@ export function createWebCompositionRoot(
       // 只有 trust 建立后才创建 manifest；不在未信任 workspace 的快路径写状态根。
       const loadedSettings = settingsLoader.load(trustedWorkspace);
       trustedSettingsWorkspaceRoot = trustedWorkspace;
-      threadModelCatalog = createWebThreadModelCatalog(loadedSettings.settings);
       initializeNodeStateRoot(stateRoot);
-      runtimePorts = createNodeRuntimePorts({ stateRoot, trustRoot: options.trustRoot, workspaceRoot: trustedWorkspace, userSettingsPath: loadedSettings.paths.user });
+      runtimePorts = createNodeRuntimePorts({ stateRoot, trustRoot: options.trustRoot, workspaceRoot: trustedWorkspace, sandboxTempRoot:path.join(trustedWorkspace,".autopilot","tmp"), userSettingsPath: loadedSettings.paths.user });
+      runtimePorts = withWebForkEdits(runtimePorts);
       return runtimePorts;
     },
     defaultRunConfig: {
@@ -302,15 +307,18 @@ export function createWebCompositionRoot(
           ...staticDefaults,
           ...(options.defaultRunConfig?.getRuntimeDefaults?.() ?? {}),
         };
-        /** 协作范围与 settings 同时逐 Turn 读取；Project 未绑定时不提供协作工具。 */
-        function withThreads(defaults: Partial<RunConfig>): Partial<RunConfig> {
-          const threads = currentThreadsCapability();
-          return threads ? { ...defaults, threads } : defaults;
-        }
-        if (!trustedSettingsWorkspaceRoot) return withThreads(mergeRuntimeDefaults(base, createDashScopeVisionFallback(), {}));
+        if (!trustedSettingsWorkspaceRoot) return mergeRuntimeDefaults(base, createDashScopeVisionFallback(), {});
         const settings = settingsLoader.load(trustedSettingsWorkspaceRoot).settings;
         const fallback = base.providerSettings?.visionModelRef ? {} : createDashScopeVisionFallback();
-        return withThreads(mergeRuntimeDefaults(base, fallback, createSettingsRunConfig(settings)));
+        const availableWorkModels = workModelCatalog(settings);
+        const threads = currentThreadsCapability(availableWorkModels);
+        const defaults = {
+          ...mergeRuntimeDefaults(base, fallback, createSettingsRunConfig(settings)),
+          ...(settings.sandbox.mode ? {sandboxMode:settings.sandbox.mode} : {}),
+          sandboxTempRoot:path.join(trustedSettingsWorkspaceRoot, ".autopilot", "tmp"),
+          availableWorkModels,
+        };
+        return threads ? { ...defaults, threads, hostToolsLoader: createWorkModelLookup(settings, defaults.hostToolsLoader) } : defaults;
       },
     },
   };
@@ -325,13 +333,13 @@ export function createWebCompositionRoot(
   }
 
   /** Trust 后解析显式选择与固定 Skill，冻结 identity，正文只来自受控 catalog。 */
-  async function resolveSelectedSkills(selectedSkills: WebSelectedSkillInput[], pinnedSkills: SessionPinnedSkill[]) {
+  async function resolveSelectedSkills(selectedSkills: WebSelectedSkillInput[], pinnedSkills: SessionPinnedSkill[],skipUnavailable?:boolean) {
     const workspace = requireTrustedWorkspaceRoot();
     const capability = nodeCapabilityLoader.loadSkills(workspace);
-    if (!capability && (selectedSkills.length || pinnedSkills.length)) throw new core.AgentRuntimeError("INVALID_INPUT", "当前工作区没有可用的 Skill catalog");
+    if (!skipUnavailable && !capability && (selectedSkills.length || pinnedSkills.length)) throw new core.AgentRuntimeError("INVALID_INPUT", "当前工作区没有可用的 Skill catalog");
     const selectedByRef = new Map(selectedSkills.map((skill) => [skill.skillRef, skill]));
     const retainedPins = pinnedSkills.filter((skill) => selectedByRef.get(skill.skillRef)?.pinned !== false);
-    const references = [...new Set([...retainedPins.map((skill) => skill.skillRef), ...selectedSkills.map((skill) => skill.skillRef)])];
+    const references = [...new Set([...selectedSkills.map((skill) => skill.skillRef), ...retainedPins.map((skill) => skill.skillRef)])];
     if (references.length > 5) throw new core.AgentRuntimeError("INVALID_INPUT", "本轮选择与固定 Skill 合计不能超过 5 个");
     const diagnostics: string[] = [];
     const skills: WebResolvedSelectedSkill[] = [];
@@ -339,6 +347,7 @@ export function createWebCompositionRoot(
       const catalogSkill = capability?.catalog.find((item) => item.qualifiedName === skillRef);
       const persisted = retainedPins.find((item) => item.skillRef === skillRef);
       if (!catalogSkill) {
+        if(skipUnavailable)continue;
         if (persisted) {
           diagnostics.push(`Pinned Skill '${skillRef}' 已从工作区移除，本轮不会加载。`);
           continue;
@@ -348,7 +357,8 @@ export function createWebCompositionRoot(
       const loadedSkill = await capability!.loadSkill({ skill: skillRef });
       if (persisted && persisted.contentHash !== loadedSkill.contentHash) diagnostics.push(`Pinned Skill '${skillRef}' 已更新，本轮已加载新版指令。`);
       const selection = selectedByRef.get(skillRef);
-      skills.push({ skillRef, arguments: selection?.arguments, pinned: selection?.pinned ?? Boolean(persisted), skillId: loadedSkill.skillId, contentHash: loadedSkill.contentHash, content: loadedSkill.content });
+      if(selection?.mention && selection.mention.label!==(catalogSkill.displayName||catalogSkill.name))throw new core.AgentRuntimeError("INVALID_INPUT","Skill 标签与目录不符");
+      skills.push({ skillRef, mention:selection?.mention, arguments: selection?.arguments, pinned: selection?.pinned ?? Boolean(persisted), skillId: loadedSkill.skillId, contentHash: loadedSkill.contentHash, content: loadedSkill.content });
     }
     const nextPinned = retainedPins.filter((skill) => !selectedByRef.has(skill.skillRef));
     for (const skill of skills.filter((item) => item.pinned)) nextPinned.push({ skillRef: skill.skillRef, skillId: skill.skillId, contentHash: skill.contentHash, pinnedAt: Date.now() });

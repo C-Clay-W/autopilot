@@ -250,6 +250,9 @@ export {
 } from "./runtime/domain";
 export type { ExternalFileOperation, ParsedExternalPermissionRule } from "./runtime/domain";
 export type { ProjectService } from "./runtime/application/project-service";
+export { readScopedForkSnapshot } from "./runtime/application/session-fork";
+export type { ForkInput, ForkReceipt, ForkPageQuery } from "./runtime/application/session-fork";
+export type { ForkSnapshot, SessionForkStore } from "./runtime/ports/session-fork-store";
 export type { SessionService, CreateSessionInput } from "./runtime/application/session-service";
 export type { SessionDirectoryPage, SessionDirectoryQuery, SessionDirectoryEntry } from "./runtime/ports/session-store";
 export type { TurnService, TurnState } from "./runtime/application/turn-service";

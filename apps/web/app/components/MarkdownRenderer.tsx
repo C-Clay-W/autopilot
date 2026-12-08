@@ -1,7 +1,13 @@
 /** 标准 Markdown/GFM 回答渲染：纸本样式、代码复制、外链确认及 Chat RAG 受控来源预览。 */
 "use client";
 
-import { Children, isValidElement, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { Children, useContext,isValidElement, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { FadingSpan, useWorkMarkdownFade } from "../../../desktop/plugins/work-session/work-markdown-fade";
+import {WorkFileActions} from "../chat/components/work-file-actions";
+import { WorkSessionActions } from "../chat/components/work-session-actions";
+import { readWorkSessionLink } from "../chat/chat-navigation";
+import {fileLocation,remarkWorkCitations,remarkWorkFiles} from "../../../desktop/plugins/work-session/work-file-links";
+import {workFileKind} from "../../../desktop/src/shared/work/work-file-path";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import ExternalLinkDialog from "./ExternalLinkDialog";
@@ -11,8 +17,11 @@ import { formatRagTables } from "./rag-table-markdown";
 
 interface Props {
   content: string;
+  work?: boolean;
+  streaming?: boolean;
   /** 仅 Chat RAG 的回答启用知识图片与 canonical 表格格式化。 */
   ragEvidence?: boolean;
+  artifacts?:string[];
   /** 可选的 Work 内置打开回调；未传时沿用现有两项操作（Chat 不传）。signal 随弹窗取消/退出中止。 */
   onOpenInPreview?: (url: string, signal: AbortSignal) => Promise<string | undefined>;
 }
@@ -30,20 +39,19 @@ function plainText(children: ReactNode): string {
 }
 
 /** 代码块保留原文并提供独立复制反馈，卸载时清理计时器。 */
-function CodeBlock({ children }: { children?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
-  /** 复制成功后短暂显示反馈。 */
-  function resetCopyFeedback() {
-    if (!copied) return;
-    const timer = window.setTimeout(function reset() { setCopied(false); }, 1500);
-    return function cleanup() { window.clearTimeout(timer); };
-  }
-  useEffect(resetCopyFeedback, [copied]);
-  /** 浏览器拒绝剪贴板访问时保留可重试按钮。 */
+function CodeBlock({ children, work }: { children?: ReactNode; work?: boolean }) {
+  const [feedback, setFeedback] = useState("");
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** 卸载时释放反馈时钟。 */
+  useEffect(function disposeTimer() { return function clear() { clearTimeout(resetTimer.current); }; }, []);
+  /** 复制字面内容，重复成功从最近一次点击重新计时。 */
   async function copyCode() {
-    try { await navigator.clipboard.writeText(plainText(children)); setCopied(true); } catch { setCopied(false); }
+    try { await navigator.clipboard.writeText(plainText(children)); setFeedback("已复制"); }
+    catch { setFeedback("复制失败"); }
+    clearTimeout(resetTimer.current);
+    resetTimer.current = setTimeout(function reset() { setFeedback(""); }, 1500);
   }
-  return <pre className="relative my-3 overflow-x-auto border-2 border-ink bg-ink p-3 pt-9 text-xs text-ink-on-dark [&>code]:border-0 [&>code]:p-0 [&>code]:text-inherit"><button type="button" onClick={copyCode} aria-label="复制代码" className="absolute right-2 top-2 border border-ink-on-dark px-2 py-1 text-[10px] font-semibold hover:bg-ink-on-dark hover:text-ink">{copied ? "已复制" : "复制"}</button>{children}</pre>;
+  return <pre className="relative my-3 overflow-x-auto border-2 border-ink bg-ink p-3 pt-9 text-xs text-ink-on-dark [&>code]:border-0 [&>code]:p-0 [&>code]:text-inherit"><button type="button" onClick={copyCode} aria-label="复制代码" className="absolute right-2 top-2 border border-ink-on-dark px-2 py-1 text-[10px] font-semibold hover:bg-ink-on-dark hover:text-ink">{work ? (feedback === "已复制" ? "✓" : "复制") : (feedback === "已复制" ? "已复制" : "复制")}</button>{work && <span role="status" className={feedback === "复制失败" ? "block pb-2 text-ink-on-dark" : "sr-only"}>{feedback}</span>}{children}</pre>;
 }
 
 /** 来源图片以紧凑缩略图展示，点击弹窗查看原图；失效时保留可读说明。 */
@@ -63,16 +71,24 @@ function KnowledgeImage({ src, alt }: { src: string; alt: string }) {
 }
 
 /** 使用标准语法解析器，保留受限 URL 策略且不执行原始 HTML。 */
-export default function MarkdownRenderer({ content, ragEvidence = false, onOpenInPreview }: Props) {
+export default function MarkdownRenderer({ content,artifacts=[], ragEvidence = false, work = false, streaming = false, onOpenInPreview }: Props) {
+  const fadeText = useWorkMarkdownFade(work && streaming);
+  const actions=useContext(WorkFileActions);
+  const openWorkSession = useContext(WorkSessionActions);
   const [pendingLink, setPendingLink] = useState<{ url: string; label: string } | null>(null);
   const markdown = useMemo(function prepareContent() { return ragEvidence ? formatRagTables(content) : content; }, [content, ragEvidence]);
   const components = useMemo<Components>(function markdownComponents() { return {
     /** 链接继续使用现有外链确认，不因解析器替换而自动跳转。 */
     a: function ConfirmedLink({ href, children }) {
+      const local=href && actions && fileLocation(href);
+      if(local && actions)return <span className="inline-flex gap-1"><button className="text-accent underline" onClick={function open(){if(workFileKind(local.path))actions.open(local);else actions.reveal(local.path);}}>{children}</button>{workFileKind(local.path) && <button aria-label={"在系统中定位 "+local.path} title="在系统中定位" onClick={function reveal(){actions.reveal(local.path);}}>⌖</button>}</span>;
       const label = plainText(children);
       const bare = /^https?:\/\//i.test(label) && normalizeExternalLink(label) === normalizeExternalLink(href ?? "");
       const target = bare ? trimLinkPunctuation(label.split(/[，。！？；：、（）《》【】“”‘’]/)[0]) : href ?? "";
       const suffix = bare ? label.slice(target.length) : "";
+      if (openWorkSession && readWorkSessionLink(target, typeof window === "undefined" ? undefined : window.location.origin)) {
+        return <><button type="button" className="break-words text-accent underline focus-visible:outline-2 focus-visible:outline-accent" onClick={function open() { openWorkSession!(target); }}>{bare ? target : children}</button>{suffix}</>;
+      }
       const url = normalizeExternalLink(target);
       if (!url) return <>{children}</>;
       /** 鼠标和键盘激活都先展示目标确认，并保留关闭后的焦点。 */
@@ -106,11 +122,12 @@ export default function MarkdownRenderer({ content, ragEvidence = false, onOpenI
     blockquote: function Quote({ children }) { return <blockquote className="my-3 border-l-2 border-accent pl-4 text-muted">{children}</blockquote>; },
     /** 标准分隔线使用项目粗实线。 */
     hr: function Divider() { return <hr className="my-4 border-t-2 border-ink" />; },
-    pre: CodeBlock,
+    pre: function Code({children}) { return <CodeBlock work={work}>{children}</CodeBlock>; },
+    ...(work ? { span: FadingSpan } : {}),
     /** 行内代码保持字面内容，代码块由父容器覆盖颜色。 */
     code: function Code({ children, className }) { return <code className={"border border-ink px-1 text-xs text-accent " + (className ?? "")}>{children}</code>; },
     /** 表格横向滚动，不让宽表挤破消息区；表头保留列语义。 */
-    table: function Table({ children }) { return <div className="my-3 overflow-x-auto border-2 border-ink bg-card"><table className="w-full text-sm">{children}</table></div>; },
+    table: function Table({ children }) { return <div className={"my-3 overflow-x-auto border-2 border-ink bg-card" + (work ? " rounded-lg" : "")}><table className="w-full text-sm">{children}</table></div>; },
     /** 深色表头提供与数据区的视觉区分。 */
     thead: function TableHead({ children }) { return <thead className="bg-ink text-ink-on-dark">{children}</thead>; },
     /** 行分隔线帮助核对各条记录。 */
@@ -119,8 +136,8 @@ export default function MarkdownRenderer({ content, ragEvidence = false, onOpenI
     th: function TableHeader({ children }) { return <th scope="col" className="whitespace-nowrap px-3 py-2 text-left font-semibold">{children}</th>; },
     /** 数据单元格按内容换行并顶端对齐。 */
     td: function TableCell({ children }) { return <td className="px-3 py-2 align-top">{children}</td>; },
-  }; }, [ragEvidence]);
+  }; }, [ragEvidence,actions,openWorkSession,work]);
   /** 标准解析器先过滤危险协议，图片还需命中站内知识路由。 */
   function transformUrl(url: string, key: string) { return key === "src" ? ragEvidence && isKnowledgeImage(url) ? url : "" : defaultUrlTransform(url); }
-  return <><div className="prose prose-sm max-w-none"><ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={transformUrl}>{markdown}</ReactMarkdown></div>{pendingLink && <ExternalLinkDialog url={pendingLink.url} label={pendingLink.label} onClose={function closeLinkDialog() { setPendingLink(null); }} onOpenInPreview={onOpenInPreview} />}</>;
+  return <><div className="prose prose-sm max-w-none"><ReactMarkdown rehypePlugins={work ? [fadeText] : undefined} remarkPlugins={actions?[remarkGfm,remarkWorkCitations,[remarkWorkFiles,artifacts]]:work ? [remarkGfm,remarkWorkCitations] : [remarkGfm]} components={components} urlTransform={transformUrl}>{markdown}</ReactMarkdown></div>{pendingLink && <ExternalLinkDialog url={pendingLink.url} label={pendingLink.label} onClose={function closeLinkDialog() { setPendingLink(null); }} onOpenInPreview={onOpenInPreview} />}</>;
 }

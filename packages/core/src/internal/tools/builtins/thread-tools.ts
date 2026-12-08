@@ -84,6 +84,7 @@ const readProgressSchema = z.object({ groupId: threadIdSchema.optional(),
 
 /** 只透传协作稳定错误码；未知异常不把底层存储正文或路径交给模型。 */
 function throwSafeThreadToolError(error: unknown): never {
+  if (error instanceof AgentRuntimeError && error.code === "THREAD_SCOPE_DENIED") throw createToolError(error.code, "当前会话无权读取或操作该组。请用户打开原会话查看历史，或依据已找到的计划、台账和当前文件重建进度，只询问缺失的决定。");
   if (error instanceof AgentRuntimeError) throw createToolError(error.code, error.message);
   throw createToolError(TOOL_ERROR_CODES.TOOL_EXECUTION_FAILED, "协作工具执行失败");
 }
@@ -119,8 +120,8 @@ export function createThreadTools(capability: AgentThreadsCapability) {
     description: "创建完整的普通 Autopilot Work 会话，返回会话 ID 与相对链接。创建不启动推理；派任务需要再用 send_thread 指定 mode。title 与 roleLabel 只是显示元数据，不决定角色数量或调度顺序；modelRef 必须来自宿主模型目录。",
     inputSchema: createSchema,
     metadata: { effect: "dynamic", destructive: false, concurrency: { max: 1, resourceKey: "threads:create" }, retry: { safe: false }, timeout: { defaultMs: 30_000, maxMs: 30_000 } },
-    createActionFacts() {
-      return { toolName: "create_thread", effect: "external", destructive: false, operation: "创建协作会话", risk: "external_side_effect", requiresApproval: false };
+    createActionFacts(value) {
+      return { resource: (value.roleLabel ?? value.title ?? "协作会话").replace(/[\x00-\x1f\x7f]/gu," ").trim() || "协作会话", toolName: "create_thread", effect: "external", destructive: false, operation: "创建协作会话", risk: "external_side_effect", requiresApproval: false };
     },
     async execute(value, context) {
       try { return await capability.create({ requestId: requestIdOf("create_thread", context), ...value }); }
@@ -168,7 +169,7 @@ export function createThreadTools(capability: AgentThreadsCapability) {
           && (!context.allowedTools || context.allowedTools.includes("write_file"));
         return { toolName: "send_thread", effect: "workspace", destructive: false, operation: "写入交接文档并发送", resource: target, risk: "workspace_mutating", requiresApproval: true, ...(!canWrite ? { hardDenyReason: "当前能力范围不允许写入文件" } : {}) };
       }
-      return { toolName: "send_thread", effect: "external", destructive: false, operation: "发送协作消息", resource: await threadDisplayTitle(capability, value), risk: "external_side_effect", requiresApproval: false };
+      return { toolName: "send_thread", effect: "external", destructive: false, operation: "发送协作消息", resource: await threadDisplayTitle(capability, value), risk: context.reportingAgreement && value.mode==="steer" && value.expectedTurnId && context.workspaceTrusted && context.permissionMode==="auto_approve" ? "workspace_mutating" : "external_side_effect", requiresApproval: false };
     },
     async execute(value, context) {
       if (value.handoff) {
@@ -239,7 +240,7 @@ export function createThreadTools(capability: AgentThreadsCapability) {
     description: "回报当前真实 run 任务的一条有界摘要；任务由当前 Turn 与持久交付自动绑定，普通独立 Turn 不能归入旧任务。summary 只写结论、当前状态与下一步，最多 600 字符；不要粘贴工具日志、命令输出或逐条推理。kind 选择：progress 为普通进度（父会话读取时会与相邻普通进度合并，容量压力下可被淘汰），milestone 为必须保留的关键结论，blocked 为阻塞或需人工关注，completed/failed 为模型自报结论，持久 Turn 状态才是执行终态事实。evidence 只能引用当前 Turn 的 turnId 或当前任务的 run messageId。回报不启动、不恢复任何会话，也不代替 send_thread 的显式通信。",
     inputSchema: reportProgressSchema,
     metadata: { effect: "dynamic", destructive: false, concurrency: { max: 1, resourceKey: "threads:progress:report" }, retry: { safe: false }, timeout: { defaultMs: 15_000, maxMs: 15_000 } },
-    createActionFacts() { return { toolName: "report_progress", effect: "external", destructive: false, operation: "回报进展摘要", risk: "external_side_effect", requiresApproval: false }; },
+    createActionFacts(_value,context) { return { toolName: "report_progress", effect: "external", destructive: false, operation: "回报进展摘要", resource: "当前受派任务", risk: context.permissionMode==="auto_approve" && context.workspaceTrusted===true ? "workspace_mutating" : "external_side_effect", requiresApproval: false }; },
     async execute(value, context) {
       try { return await capability.reportProgress({ requestId: requestIdOf("report_progress", context), ...value }); }
       catch (error) { throwSafeThreadToolError(error); }

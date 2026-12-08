@@ -61,6 +61,8 @@ export interface ApprovalItem {
   kind: "approval";
   turnId: string;
   approvalId: string;
+  /** Core 签发的绝对截止时间（毫秒）；旧记录可缺省。 */
+  expiresAt?: number;
   callId: string;
   toolName: string;
   state: "required" | "resolved";
@@ -143,7 +145,8 @@ export interface ContextNoticeItem {
   kind: "context_notice";
   turnId: string;
   state: "compacting" | "compacted" | "failed" | "circuit_open" | "overflow";
-  trigger?: "auto" | "proactive" | "reactive";
+  trigger?: "auto" | "proactive" | "reactive" | "manual";
+  tokens?: { before: number; after: number };
   summary?: string;
 }
 

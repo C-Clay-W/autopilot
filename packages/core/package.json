@@ -1,6 +1,6 @@
 {
   "name": "@autopilot-agent/core",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -63,9 +63,9 @@
     "build": "node scripts/build-core.mjs",
     "build:dev": "node scripts/build-core.mjs --dev",
     "dev": "node scripts/build-core.mjs --watch --dev",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "lint": "eslint src test --ext .ts",
-    "typecheck:watch": "tsc --noEmit --watch",
+    "typecheck:watch": "tsc --noEmit -p tsconfig.typecheck.json --watch",
     "test": "vitest run --config vitest.config.ts",
     "test:watch": "vitest --config vitest.config.ts"
   },
@@ -76,6 +76,7 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
+    "acorn": "8.17.0",
     "@anthropic-ai/sdk": "^0.78.0",
     "@napi-rs/canvas": "^0.1.80",
     "@types/sql.js": "^1.4.11",

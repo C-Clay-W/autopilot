@@ -4,14 +4,15 @@
  */
 "use client";
 
+import { ChevronsDownUp, ChevronsUpDown, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import {WorkDiffFileRow} from "../../../../desktop/src/renderer/components/ui/WorkDiffText";
+import type {WorkDiffFile} from "../../../../desktop/src/shared/work/work-file-types";
 import type { AgentPresentationItem } from "@autopilot-agent/presentation";
-import { selectDiffSections, type DiffFileEntry } from "./diff-sidebar-model";
-import { useNotice } from "./Notice";
-import { DiffStatsLabel, getDiffLineClass } from "./ToolCard";
+import { selectDiffSections } from "./diff-sidebar-model";
 
 interface DiffSidebarProps {
+  url?:string;target?:{turn:string};
   /** 面板开关状态由 chat-page-content 持有；关闭时不渲染任何 DOM。 */
   open: boolean;
   onClose: () => void;
@@ -21,163 +22,95 @@ interface DiffSidebarProps {
   items: AgentPresentationItem[];
   /** 在途 Turn 的 id；存在时作为"本轮"范围，否则回退到最后一个含 diff 的 Turn。 */
   activeTurnId?: string;
+  lastReplyTurnId?:string;
+  turnStartedAt?:Record<string,string>;
 }
 
-/** 解析"本轮"范围：在途 Turn 优先，否则取最后一个携带安全 diff 文本的 Turn（Plan 第七节 UI 行为契约）。 */
-function resolveLatestTurnId(items: AgentPresentationItem[], activeTurnId: string | undefined): string | undefined {
-  if (activeTurnId) return activeTurnId;
-  let latest: string | undefined;
-  for (const item of items) {
-    if (item.kind === "tool_call" && item.state === "completed" && item.diff?.text) latest = item.turnId;
+const rememberedScopes=new Map<string,string>();
+/** 查询身份包含会话和范围，离开后立即释放服务器订阅。 */
+export default function DiffSidebar({open,onClose,items,activeTurnId,lastReplyTurnId,turnStartedAt,url,target}:DiffSidebarProps){
+  const [scope,setScope]=useState(url?rememberedScopes.get(url)??"Branch":"turn");
+  const [attempt,retry]=useState(0);
+  const [revision,setRevision]=useState(0);
+  const expanded=useRef(new Set<string>());
+  const details=useRef(new Map<string,AbortController>());
+  const [result,setResult]=useState<{key:string;groups:{id:string;files:WorkDiffFile[]}[];label?:string;error?:boolean}>();
+  const header=useRef<HTMLDivElement>(null);
+  const legacy=useMemo(function history(){return selectDiffSections(items,"all",undefined);},[items]);
+  const turns=Object.keys(turnStartedAt??{}).sort(function ordered(a,b){return Date.parse(turnStartedAt![a])-Date.parse(turnStartedAt![b]);});
+  if(url){
+    for(const item of items)if("turnId" in item && !turns.includes(item.turnId))turns.push(item.turnId);
+    if(target && !turns.includes(target.turn))turns.push(target.turn);
   }
-  return latest;
-}
-
-/** 渲染侧边栏面板：头部（标题/总统计/范围切换/一键展开收起/关闭）+ Turn 分区 + 可折叠文件行 + 空态。 */
-export default function DiffSidebar({ open, onClose, width, items, activeTurnId }: DiffSidebarProps) {
-  const [scope, setScope] = useState<"turn" | "all">("turn");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [copyStatus, setCopyStatus] = useState<{ key: string; ok: boolean } | null>(null);
-  const headerRef = useRef<HTMLDivElement>(null);
-  const notice = useNotice();
-
-  const latestTurnId = useMemo(function resolveLatest() {
-    return resolveLatestTurnId(items, activeTurnId);
-  }, [items, activeTurnId]);
-  const sections = useMemo(function deriveSections() {
-    return selectDiffSections(items, scope, latestTurnId);
-  }, [items, scope, latestTurnId]);
-
-  /** 面板打开时把焦点交给头部，键盘用户无需 Tab 穿越整页。 */
-  useEffect(function focusHeaderOnOpen() {
-    if (!open) return;
-    headerRef.current?.focus();
-  }, [open]);
-
-  /** Esc 关闭面板；监听独立于移动侧栏，避免双 overlay 抢占（Plan 风险表缓解项）。 */
-  useEffect(function bindEscapeToClose() {
-    if (!open) return;
-    function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return function unbindEscape() {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, onClose]);
-
-  /** 复制文件完整相对路径（D4）；通知统一走全局 Notice，按钮同步短暂文字反馈，成功失败均不静默。 */
-  async function handleCopyPath(entry: DiffFileEntry): Promise<void> {
-    let ok = false;
-    try {
-      if (!navigator.clipboard) throw new Error("CLIPBOARD_UNAVAILABLE");
-      await navigator.clipboard.writeText(entry.filePath);
-      ok = true;
-    } catch {
-      ok = false;
-    }
-    setCopyStatus({ key: entry.key, ok });
-    if (ok) {
-      notice.success("文件路径已复制");
-    } else {
-      notice.error("复制失败，请检查浏览器剪贴板权限");
-    }
-    window.setTimeout(function clearCopyStatus() {
-      setCopyStatus((current) => (current?.key === entry.key ? null : current));
-    }, 1600);
+  for(const section of legacy)if(!turns.includes(section.turnId))turns.push(section.turnId);
+  const lastObserved=items.findLast(function identifiable(i){return "turnId" in i;});
+  const latest=(activeTurnId||lastReplyTurnId)??(turnStartedAt?Object.keys(turnStartedAt).sort(function time(a,b){return Date.parse(turnStartedAt[a])-Date.parse(turnStartedAt[b]);}).at(-1):undefined)??(lastObserved && "turnId" in lastObserved?lastObserved.turnId:undefined);
+  const menuTurns=url?turns:legacy.map(function id(s){return s.turnId;});
+  /** 启动时间缺失或排序不唯一时，只展示原始身份。 */
+  function turnLabel(id:string){
+    const starts=turnStartedAt??{};
+    const times=turns.map(function time(t){return Date.parse(starts[t]);});
+    if(!times.every(Number.isFinite) || new Set(times).size!==times.length || !turns.includes(id))return "回合 "+id;
+    return "第 "+(turns.indexOf(id)+1)+" 轮 · "+id.slice(0,8);
   }
-
-  /** 切换单个文件行折叠；缺失 key 视为展开（新文件行默认展开）。 */
-  function toggleFile(key: string): void {
-    setCollapsed((current) => ({ ...current, [key]: !current[key] }));
-  }
-
-  /** 一键展开/收起：一次性写入当前范围全部文件行 key。 */
-  function setAllCollapsed(value: boolean): void {
-    const next: Record<string, boolean> = {};
-    for (const section of sections) {
-      for (const file of section.files) next[file.key] = value;
+  const git=["Branch","Uncommitted","Unstaged"].includes(scope);
+  const ids=git?[]:scope==="all"?turns:scope==="turn"?[latest].filter((v):v is string=>!!v):[scope];
+  const key=JSON.stringify([url,scope,ids]);
+  const fallback=useRef(legacy);fallback.current=legacy;
+  /** 选择历史消息时，即使已在同一面板也切到该轮。 */
+  function selectTarget(){if(target){setScope(target.turn);if(url)rememberedScopes.set(url,target.turn);}}
+  useEffect(selectTarget,[target]);
+  function focus(){if(open)header.current?.focus();}
+  useEffect(focus,[open]);
+  function load(){
+    if(!open || !url)return;
+    const controller=new AbortController();
+    async function query(){
+      try{
+        const groups:{id:string;files:WorkDiffFile[]}[]=[];
+        let label:string|undefined;
+        for(const id of git?[scope]:ids){
+          const response=await fetch(url+"?"+new URLSearchParams(git?{scope:id}:{turn:id}),{signal:controller.signal,cache:"no-store"});
+          if(!response.ok)throw new Error();
+          const data=await response.json();
+          if(git)label=data.label;
+          const files:WorkDiffFile[]=data.files;
+          if(!git){for(const old of fallback.current.find(function same(s){return s.turnId===id;})?.files??[])if(!files.some(function known(f){return f.filePath===old.filePath;}))files.push({...old,diffText:old.diffText+"\n已保存的工具摘要"});}
+          if(files.length)groups.push({id,files});
+        }
+        if(!controller.signal.aborted)setResult({key,label,groups});
+      }catch{if(!controller.signal.aborted)setResult(function failed(old){return {key,groups:old?.key===key?old.groups:fallback.current.filter(function selected(s){return ids.includes(s.turnId);}).map(function summary(s){return {id:s.turnId,files:s.files};}),error:true};});}
     }
-    setCollapsed(next);
+    void query();
+    return function leave(){controller.abort();};
   }
-
-  if (!open) return null;
-
-  const totals = sections.reduce(function sumTotals(acc, section) {
-    return { added: acc.added + section.added, removed: acc.removed + section.removed };
-  }, { added: 0, removed: 0 });
-
-  return (
-    <aside id="diff-sidebar" aria-label="Diff 侧边栏" style={{ "--diff-sidebar-width": `${width}px` } as CSSProperties} className="fixed inset-0 z-40 flex flex-col bg-bg md:static md:z-auto md:h-full md:w-[var(--diff-sidebar-width,400px)] md:shrink-0 md:border-l-2 md:border-ink">
-      <div ref={headerRef} tabIndex={-1} className="border-b-2 border-ink px-4 py-3 focus:outline-none">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className="text-[10px] uppercase tracking-widest text-accent">Review</p>
-            <h2 className="mt-1 text-sm font-bold text-ink">文件修改</h2>
-          </div>
-          <div className="flex items-center gap-2">
-            {sections.length > 0 && <span className="text-xs"><DiffStatsLabel statistics={totals} /></span>}
-            <button type="button" onClick={onClose} aria-label="关闭 Diff 侧边栏" className="border-2 border-ink px-2 py-1 text-xs hover:bg-ink hover:text-ink-on-dark">关闭</button>
-          </div>
-        </div>
-        <div className="mt-2 flex items-center gap-2">
-          <select aria-label="Diff 范围" value={scope} onChange={(event) => setScope(event.target.value === "all" ? "all" : "turn")} className="border-2 border-ink bg-bg px-1 py-0.5 text-xs text-ink">
-            <option value="turn">本轮</option>
-            <option value="all">全部</option>
-          </select>
-          {sections.length > 0 && (
-            <>
-              <button type="button" onClick={() => setAllCollapsed(false)} className="border-2 border-ink px-2 py-0.5 text-xs hover:bg-ink hover:text-ink-on-dark">全部展开</button>
-              <button type="button" onClick={() => setAllCollapsed(true)} className="border-2 border-ink px-2 py-0.5 text-xs hover:bg-ink hover:text-ink-on-dark">全部收起</button>
-            </>
-          )}
-        </div>
+  useEffect(load,[open,key,attempt,activeTurnId]);
+  const shown=result?.key===key?result:undefined;
+  const groups=url?shown?.groups??[]:legacy.filter(function selected(s){return scope==="all" || ids.includes(s.turnId);}).map(function group(s){return {id:s.turnId,files:s.files};});
+  const count=groups.reduce(function sum(n,g){return n+g.files.length;},0);
+  const [,redraw]=useState(0);
+  const anyOpen=groups.some(function any(g){return g.files.some(function isOpen(f){return expanded.current.has(key+g.id+":"+f.filePath);});});
+  const total=groups.flatMap(function files(g){return g.files;}).reduce(function count(sum,f){return {added:sum.added+f.added,removed:sum.removed+f.removed};},{added:0,removed:0});
+  if(!open)return null;
+  return <aside id="diff-sidebar" aria-label="Diff 侧边栏" className="flex min-h-0 flex-1 flex-col bg-bg" onKeyDown={function close(e){if(e.key==="Escape")onClose();}}>
+    <div ref={header} tabIndex={-1} className="shrink-0 border-b-2 border-ink px-4 py-3">
+      <h2 className="text-sm font-bold">文件修改 {count>0 && <small><span className="text-success">+{total.added}</span> <span className="text-error">−{total.removed}</span></small>}</h2>
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+      <select aria-label="Diff 范围" className="h-8 min-w-0 max-w-full truncate rounded-md border border-ink/40 bg-card px-2 text-xs focus-visible:outline-2 focus-visible:outline-accent" value={scope} onChange={function choose(e){setScope(e.target.value);if(url)rememberedScopes.set(url,e.target.value);}}>
+        {url && ["Branch","Uncommitted","Unstaged"].map(function opt(s){return <option key={s}>{s}</option>;})}
+        <option value="turn">Last Turn · 本轮</option><option value="all">全部历史</option>
+        {menuTurns.map(function opt(id){return <option key={id} value={id}>{turnLabel(id)}</option>;})}</select>
+      {count>0 && <button type="button" aria-label={anyOpen?"全部收起":"全部展开"} title={anyOpen?"全部收起":"全部展开"} className="grid size-8 place-items-center rounded-md hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={function toggle(){for(const g of groups)for(const f of g.files){const identity=key+g.id+":"+f.filePath;if(anyOpen)expanded.current.delete(identity);else expanded.current.add(identity);}setRevision(revision+1);}}>{anyOpen ? <ChevronsDownUp size={16} aria-hidden="true" /> : <ChevronsUpDown size={16} aria-hidden="true" />}</button>}
+      <button type="button" aria-label="刷新" title="刷新" className="grid size-8 place-items-center rounded-md hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={function refresh(){retry(attempt+1);}}><RefreshCw size={16} aria-hidden="true" /></button>
       </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        {sections.length === 0 ? (
-          <p className="text-xs text-muted">暂无文件编辑记录。</p>
-        ) : (
-          sections.map(function renderSection(section, sectionIndex) {
-            return (
-              <section key={section.turnId} className={sectionIndex > 0 ? "mt-4 border-t-2 border-ink pt-3" : undefined}>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[10px] font-semibold tracking-widest text-muted">{scope === "turn" ? "本轮" : `第 ${sectionIndex + 1} 轮`}</h3>
-                  <span className="text-[10px]"><DiffStatsLabel statistics={section} /></span>
-                </div>
-                <ul className="mt-1 space-y-2">
-                  {section.files.map(function renderFileRow(file, fileIndex) {
-                    const isCollapsed = Boolean(collapsed[file.key]);
-                    const bodyId = `diff-file-body-${sectionIndex}-${fileIndex}`;
-                    return (
-                      <li key={file.key} className="border-2 border-ink bg-card">
-                        <div className="flex items-center gap-1 px-2 py-1.5">
-                          <button type="button" onClick={() => toggleFile(file.key)} aria-expanded={!isCollapsed} aria-controls={bodyId} title={file.filePath} className="min-w-0 flex-1 text-left hover:bg-ink/10">
-                            <span className="mr-1 text-muted" aria-hidden="true">{isCollapsed ? "▸" : "▾"}</span>
-                            <span className="break-all text-xs text-ink">{file.filePath}</span>
-                          </button>
-                          <span className="shrink-0 text-[10px]"><DiffStatsLabel statistics={file} /></span>
-                          <button type="button" onClick={() => void handleCopyPath(file)} aria-label="复制文件路径" title="复制文件路径" className="shrink-0 border-2 border-ink px-1 py-0.5 text-[10px] hover:bg-ink hover:text-ink-on-dark">
-                            {copyStatus?.key === file.key ? (copyStatus.ok ? "已复制" : "复制失败") : "复制"}
-                          </button>
-                        </div>
-                        {!isCollapsed && (
-                          <div id={bodyId} className="border-t-2 border-ink bg-bg p-2">
-                            {file.truncated && <p className="mb-1 text-[10px] text-muted">已截断</p>}
-                            <pre className="overflow-x-auto text-[11px] leading-5"><code>{file.diffText.split("\n").map(function renderDiffLine(line, index) {
-                              return <span key={`${index}-${line}`} className={getDiffLineClass(line)}>{line || " "}</span>;
-                            })}</code></pre>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            );
-          })
-        )}
-      </div>
-    </aside>
-  );
+    </div>
+    <div className="min-h-0 flex-1 overflow-auto p-3 text-sm">{shown?.label && <p>{shown.label}</p>}
+      {shown?.error && <p role="alert">读取变更失败。 <button onClick={function again(){retry(attempt+1);}}>重试</button></p>}
+      {!count && !shown?.error && <p>{url && !shown?"正在读取…":"暂无文件编辑记录。"}</p>}
+      {groups.map(function group(g){return <section key={g.id}>{!git && <h3>{turnLabel(g.id)}</h3>}{g.files.map(function row(f){
+        const identity=key+g.id+":"+f.filePath;
+        return <WorkDiffFileRow key={identity+":"+revision} file={f} initiallyOpen={expanded.current.has(identity)} onExpanded={function remember(value){if(expanded.current.has(identity)===value)return;if(value)expanded.current.add(identity);else expanded.current.delete(identity);redraw(function next(n){return n+1;});}}
+        load={async function detail(fileKey,id){const c=new AbortController();details.current.set(id,c);try{const r=await fetch(url+"?"+new URLSearchParams({scope,fileKey}),{signal:c.signal,cache:"no-store"});if(!r.ok)throw new Error();return await r.json();}finally{details.current.delete(id);}}}
+        cancel={function cancel(id){details.current.get(id)?.abort();}}/>;
+      })}</section>;})}</div></aside>;
 }

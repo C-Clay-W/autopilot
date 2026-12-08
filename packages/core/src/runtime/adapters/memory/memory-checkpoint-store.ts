@@ -24,6 +24,17 @@ export class MemoryCheckpointStore implements CheckpointStore {
     return null;
   }
 
+  async readForkBoundaries(sessionId: string) {
+    const boundaries = new Map<string, { initial?: AgentCheckpoint; completed?: AgentCheckpoint }>();
+    for (const cp of this.history.get(sessionId) ?? []) {
+      const item = boundaries.get(cp.turnId) ?? {};
+      if (cp.status === "running") item.initial ??= cp;
+      if (cp.status === "completed") item.completed ??= cp;
+      boundaries.set(cp.turnId, item);
+    }
+    return structuredClone(boundaries);
+  }
+
   async save(sessionId: string, checkpoint: AgentCheckpoint): Promise<void> {
     this.checkpoints.set(sessionId, checkpoint);
     const records = this.history.get(sessionId) ?? [];

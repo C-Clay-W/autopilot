@@ -3,6 +3,43 @@
 /** 摘录省略时只提供路径，截断标记随引用传递给模型。 */
 export interface FileMentionReference { path: string; label?: string; excerpt?: string; truncated?: true }
 
+/** 附加内容字节上限（UTF-8），超出截断。 */
+const FILE_MENTION_BYTES_LIMIT = 256 * 1024;
+/** 附加内容行数上限，超出截断。 */
+const FILE_MENTION_LINE_LIMIT = 2000;
+/** 按 UTF-8 字节边界截断单行文本，回退扫描避免切断多字节字符。 */
+function truncateUtf8ByBytes(text: string, maxBytes: number): string {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return text;
+  let end = maxBytes;
+  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end -= 1;
+  return buffer.subarray(0, end).toString("utf8");
+}
+
+/** 逐行累积保留前 2000 行且不超过 256KiB；单行超限时对该行做字节级截断兜底。 */
+export function boundedFileText(text: string): { content: string; label: string } {
+  const allLines = text.split("\n");
+  if (allLines.length > 0 && allLines[allLines.length - 1] === "") allLines.pop();
+  const selected: string[] = [];
+  let bytes = 0;
+  for (const line of allLines) {
+    const lineBytes = Buffer.byteLength(line, "utf8") + (selected.length > 0 ? 1 : 0);
+    if (selected.length >= FILE_MENTION_LINE_LIMIT || bytes + lineBytes > FILE_MENTION_BYTES_LIMIT) break;
+    selected.push(line);
+    bytes += lineBytes;
+  }
+  if (selected.length === 0 && allLines.length > 0) {
+    return {
+      content: truncateUtf8ByBytes(allLines[0]!, FILE_MENTION_BYTES_LIMIT),
+      label: `前 256KiB，共 ${allLines.length} 行`,
+    };
+  }
+  if (selected.length < allLines.length) {
+    return { content: selected.join("\n"), label: `前 ${selected.length} 行，共 ${allLines.length} 行` };
+  }
+  return { content: selected.join("\n"), label: `${allLines.length} 行` };
+}
+
 type FileMentionGroups = readonly (readonly FileMentionReference[] | undefined)[];
 
 /** 交互提交的原文和文件上下文共用软预算，原文可以超出并保持原样。 */

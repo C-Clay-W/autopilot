@@ -1,4 +1,5 @@
 /** Web Composition Root 默认 Runtime 缓存回归：缓存归属 Root，失败后必须完整重建。 */
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentRuntimeError } from "@autopilot-agent/core";
 
@@ -8,7 +9,7 @@ const mocks = vi.hoisted(function createCompositionRootMocks() {
     load: function loadSettings() {
       return {
         paths: {},
-        settings: { availableModels: [], modelCandidates: [], modelOverrides: {}, firstParty: {}, providerRoutes: {}, diagnostics: [] },
+        settings: { sandbox:{mode:"read-only"}, availableModels: [], modelCandidates: [], modelOverrides: {}, firstParty: {}, providerRoutes: {}, diagnostics: [] },
       };
     },
   };
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(function createCompositionRootMocks() {
 
 vi.mock("@autopilot-agent/adapters", function mockAdapters() {
   return {
+    createNodeStateRootId:vi.fn().mockReturnValue("state-id"), LOCAL_HUMAN_PRINCIPAL_ID:"local",
     createNodeCapabilityLoader: mocks.createNodeCapabilityLoader,
     createNodeRuntimePorts: vi.fn(),
     createNodeSettingsLoader: vi.fn(
@@ -107,6 +109,18 @@ describe("Web Composition Root 默认 Runtime", function compositionRootRuntimeS
       settingsLoader: mocks.settingsLoader,
     }));
     expect(options.capabilityLoader.loadWeb).toBe(mocks.loadWeb);
+  });
+
+  it("通过 Trust 后才传入项目沙箱模式及受控临时目录",async function trustedSandbox(){
+    const {createWebCompositionRoot}=await import("@/lib/composition-root");
+    const {createNodeRuntimePorts}=await import("@autopilot-agent/adapters");
+    createWebCompositionRoot();
+    const options=mocks.createRuntimeBootstrapService.mock.calls[0][0];
+    expect(options.defaultRunConfig.getRuntimeDefaults()).not.toHaveProperty("sandboxTempRoot");
+    options.createPorts("trusted-root");
+    const temp=path.join("trusted-root",".autopilot","tmp");
+    expect(createNodeRuntimePorts).toHaveBeenCalledWith(expect.objectContaining({sandboxTempRoot:temp}));
+    expect(options.defaultRunConfig.getRuntimeDefaults()).toMatchObject({sandboxMode:"read-only",sandboxTempRoot:temp});
   });
 
   it("Work 不再读取或冻结 Rerank 配置", async function freezesSafeRerankDefaults() {

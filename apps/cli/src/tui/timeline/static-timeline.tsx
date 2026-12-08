@@ -13,13 +13,13 @@ import { renderTuiPresentationTimeline } from "./presentation-timeline.js";
 import type { AgentPresentationState } from "@autopilot-agent/presentation";
 import { TuiPromptLine } from "../transcript.js";
 import { TuiTodoList } from "../todo-list.js";
-import { getTuiTurnTodo } from "./turn-items.js";
+import { formatTuiModelRecovery, getTuiConnectionRetries, getTuiTurnTodo, isTuiConnectionRetry } from "./turn-items.js";
 
 /** 将安全事件聚合为可读的时间线行，连续 answer_delta 只显示为一个回答块。 */
-export function renderTimeline(events: CliTuiTimelineEvent[], useColor: boolean, timing?: { thoughtDurationMs?: number; totalDurationMs?: number; presentation?: AgentPresentationState; turnId?: string; status?: CliTurnStatus }, maximumWidth = 80, screenReader = false): ReactNode[] {
+export function renderTimeline(events: CliTuiTimelineEvent[], useColor: boolean, timing?: { thoughtDurationMs?: number; totalDurationMs?: number; presentation?: AgentPresentationState; turnId?: string; status?: CliTurnStatus }, maximumWidth = 80, screenReader = false, detailView?: Parameters<typeof renderTuiPresentationTimeline>[4]): ReactNode[] {
   // 历史区在 Turn 终态只固化一次最终快照；读屏模式继续输出中文状态，不能退化为 glyph-only。
   if (timing?.presentation && timing.turnId && timing.presentation.items.some(function belongsToTurn(item): boolean { return item.kind === "capability_notice" || ("turnId" in item && item.turnId === timing.turnId); })) {
-    const nodes = renderTuiPresentationTimeline(timing.presentation, timing.turnId, useColor, maximumWidth, { expanded: true, screenReader }, events);
+    const nodes = renderTuiPresentationTimeline(timing.presentation, timing.turnId, useColor, maximumWidth, detailView ?? { expanded: true, screenReader }, events);
     const failureReason = getTuiTurnFailureReason(events);
     const terminationSummary = getTuiTerminationSummary(events, timing?.status);
     if (terminationSummary) nodes.push(<Text key="turn:termination">终态：{terminationSummary}</Text>);
@@ -28,6 +28,7 @@ export function renderTimeline(events: CliTuiTimelineEvent[], useColor: boolean,
     return nodes;
   }
   const nodes: Array<ReactNode | undefined> = [];
+  const retries = getTuiConnectionRetries(events);
   let answer = "";
   let answerSeq = 0;
   let lastAnswerNodeIndex: number | undefined;
@@ -73,7 +74,8 @@ export function renderTimeline(events: CliTuiTimelineEvent[], useColor: boolean,
     } else if (event.type === "turn_started") {
       continue;
     } else if (event.type === "reasoning_summary") {
-      continue;
+      const retry = event.summary === "正在思考" && event.stepId ? retries.get(event.stepId) : undefined;
+      if (retry) nodes.push(<Text key={String(event.seq)} dimColor={useColor}>{retry}</Text>);
     } else if (event.type === "reasoning_hidden") {
       continue;
     } else if (event.type === "tool_started" || event.type === "tool_result") {
@@ -97,7 +99,7 @@ export function renderTimeline(events: CliTuiTimelineEvent[], useColor: boolean,
     } else if (event.type === "input_joined" || event.type === "input_consumed") {
       continue;
     } else if (event.type === "model_recovery") {
-      nodes.push(<Text key={String(event.seq)} dimColor={useColor}>Recovering · {event.reason}</Text>);
+      if (!event.stepId || !retries.has(event.stepId) || !isTuiConnectionRetry(event)) nodes.push(<Text key={String(event.seq)} dimColor={useColor}>{formatTuiModelRecovery(event)}</Text>);
     } else if (event.type === "context_overflow") {
       nodes.push(<Text key={String(event.seq)}>Context limit reached; organizing before continuing</Text>);
     } else if (event.type === "context_compact_started") {

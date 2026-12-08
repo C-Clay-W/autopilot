@@ -12,7 +12,7 @@
  * - 事件信封构造改为调用 createEventEnvelope 纯工厂函数。
  */
 
-import { assertThreadExecutionHost } from "./thread-execution-host";
+import { assertThreadExecutionHost, readWebChildToolScope } from "./thread-execution-host";
 import { createThreadService, hasEnabledThreadMembership } from "./thread-service";
 import { assertWorkHistoryWritable } from "./turn/work-history-boundary";
 import { resolveTurnCapabilities } from "./turn/turn-capability-ceiling";
@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import type { ContextUsageView } from "../../internal/kernel/context-budget";
 import type { TurnUsageSummaryView } from "../../internal/kernel/turn-usage";
 import type { ToolApprovalDecision } from "../../internal/tools/types";
+import { forkMessages, readSeed } from "./session-fork";
 import type { RuntimePorts } from "../ports";
 import type {
   AgentEvent,
@@ -215,18 +216,33 @@ export function createTurnService(
     // Talk-Plan1022 R2：把受信宿主的有效进程执行方式随 Turn 一并冻结，恢复时据此拒绝跨执行方式继续。
     frozenRunConfig = { ...frozenRunConfig, processExecution: readProcessExecution(ports) };
 
+    if(session.forkSource)frozenRunConfig.reasoningProfile=input.runConfig?.reasoningProfile??session.defaultRunConfig?.reasoningProfile;
+    if(session.forkSource && runtimeDefault.availableWorkModels){
+      const ref=frozenRunConfig.modelRef;
+      if(!ref || !runtimeDefault.availableWorkModels.some(function available(model){return model.provider===ref.provider && model.modelId===ref.modelId;})){
+        throw new RuntimeError("MODEL_NOT_FOUND","分支选定的模型已不可用，请重新选择模型后发送");
+      }
+    }
     const turnId = input.turnId ?? randomUUID();
     if (await ports.turnStore.get(turnId)) throw new RuntimeError("TURN_FROZEN_MISMATCH", "Turn ID 已存在，不能覆盖冻结身份");
     // H1：会话延续以最近可安全重建的终态轮为基线（含失败/中断），不只为 completed 跳过原任务。
     const baselineTurn = await conversationBuilder.getConversationBaselineTurn(input.sessionId);
-    const todoChainId = input.continuity?.source === "claimed_queue"
+    if(session.forkSource){
+      const latest=await ports.checkpointStore.getLatest(session.id);
+      if(latest && latest.turnId!==baselineTurn?.id)throw new RuntimeError("CANONICAL_MESSAGE_INVALID","分支最近的会话历史无法还原");
+      if(!latest && (await ports.turnStore.list(session.id)).some(t=>t.status==="completed"))throw new RuntimeError("CANONICAL_MESSAGE_INVALID","分支本地完成记录缺少上下文");
+    }
+    const continuesTodo = input.continuity?.source === "claimed_queue" || (input.continuity?.source === "explicit_continuation" && input.continuity.previousTurnId === baselineTurn?.id);
+    const todoChainId = continuesTodo
       ? baselineTurn?.todoChainId ?? baselineTurn?.id ?? turnId
       : turnId;
-    const resolved = await resolveTurnCapabilities({ session, turnId, runtimeDefault, override: input.runConfig, frozen: frozenRunConfig, now: ports.clock.now() });
+    const jobToolAllowlist = await readWebChildToolScope(ports, session, runtimeDefault.threads);
+    const resolved = await resolveTurnCapabilities({ jobToolAllowlist, session, turnId, runtimeDefault, override: input.runConfig, frozen: frozenRunConfig, now: ports.clock.now() });
     const capabilities = resolved.capabilities;
     frozenRunConfig = resolved.frozen;
     const frozenProviderConfig = runtimeConfigResolver.freezeProviderConfig(frozenRunConfig, capabilities);
     const turn: Turn = {
+      displayPrompt:session.productMode==="work"?input.displayPrompt??(!input.messages?input.content:undefined):undefined,
       id: turnId,
       sessionId: input.sessionId,
       status: "running",
@@ -240,11 +256,15 @@ export function createTurnService(
     const initialMessages = conversationBuilder.buildInitialMessages(input);
     await conversationBuilder.refreshContext(capabilities, input.content);
     let messages = await conversationBuilder.buildCanonicalSessionMessages(baselineTurn, initialMessages);
+    if (session.forkSource && !baselineTurn) {
+      const seed = await readSeed(ports, session);
+      messages = [...initialMessages.filter(function system(m){return m.role==="system";}),...forkMessages(seed!.anchors),...initialMessages.filter(function conversation(m){return m.role!=="system";})];
+    }
     // P1-a：新 Turn 继承上一 Turn 私有 anchor，避免首采样退化为全量估算；不满足条件时为 undefined。
     const inheritedUsageAnchor = await conversationBuilder.inheritPreviousUsageAnchor(input.sessionId, baselineTurn, messages, initialMessages);
-    // claimed queue 连续路径注入最近 Todo 快照；普通新 Turn 不设置 continuity，不注入。
+    // 受信宿主确认接续的回合注入最近 Todo 快照。
     // 注入放在 anchor 校验之后，避免 reminder 消息破坏 anchor 长度一致性校验。
-    if (session.productMode !== "chat" && input.continuity?.source === "claimed_queue") {
+    if (session.productMode !== "chat" && continuesTodo) {
       messages = await conversationBuilder.injectTodoSnapshot(input.sessionId, todoChainId, messages);
     }
     const lease = await leaseCoordinator.acquire(input.sessionId, turnId);
@@ -253,7 +273,7 @@ export function createTurnService(
     catch (error) { await leaseCoordinator.release(input.sessionId, lease); throw error; }
     try {
       await ports.turnStore.save(turn);
-      yield* executionCoordinator.execute({ sessionId: input.sessionId, turnId, frozen: frozenRunConfig, capabilities, providerConfig: frozenProviderConfig, previousContextWindowTokens: baselineTurn?.frozenProviderConfig?.contextWindowTokens ?? baselineTurn?.frozenProviderConfig?.compactThresholdTokens, lease, makeRuntimeInput: () => ({
+      yield* executionCoordinator.execute({ displayPrompt:session.productMode==="work"?input.displayPrompt:undefined, sessionId: input.sessionId, turnId, frozen: frozenRunConfig, capabilities, providerConfig: frozenProviderConfig, previousContextWindowTokens: baselineTurn?.frozenProviderConfig?.contextWindowTokens ?? baselineTurn?.frozenProviderConfig?.compactThresholdTokens, lease, makeRuntimeInput: () => ({
         turnId,
         todoChainId,
         messages,
@@ -305,7 +325,8 @@ export function createTurnService(
     const userQuestion = await resolveUserQuestionContinuation(input, checkpoint, turnId);
     // Work 恢复重取宿主动态协作能力并与原目录取交集；模型保持冻结，权限在领取租约后单独解析。
     const runtimeDefault = await scopeThreadsForSession(session, session.productMode === "chat" ? runtimeConfigResolver.readRuntimeDefault() : { ...defaultRunConfig, threads: runtimeConfigResolver.readRuntimeDefault().threads });
-    const resolved = await resolveTurnCapabilities({ session, turnId, runtimeDefault, override: input.runConfig, frozen: turn.frozenRunConfig, continuing: true, now: ports.clock.now() });
+    const jobToolAllowlist = await readWebChildToolScope(ports, session, runtimeDefault.threads);
+    const resolved = await resolveTurnCapabilities({ jobToolAllowlist, session, turnId, runtimeDefault, override: input.runConfig, frozen: turn.frozenRunConfig, continuing: true, now: ports.clock.now() });
     const capabilities = resolved.capabilities;
 
     const providerConfig = runtimeConfigResolver.normalizeFrozenProviderConfig(turn.frozenProviderConfig);
@@ -471,15 +492,28 @@ export function createTurnService(
     if (!inputInboxService) {
       throw new RuntimeError("NOT_IMPLEMENTED", "steer 需要 InputInboxService；请在 createAgentRuntime 中注入");
     }
-    return inputInboxService.post({
+    const delivery=input.delivery ?? (input.content.startsWith("/queue") ? "queue" : "steer");
+    /** 校验原回合的持久身份；暂停仍可在原轮恢复后消费。 */
+    async function accepts(){
+      const turn=await ports.turnStore.getLatest(input.sessionId);
+      return turn?.id===input.turnId && turn.sessionId===input.sessionId && ["running","waiting_approval","waiting_user_input"].includes(turn.status);
+    }
+    if(!await accepts())throw new RuntimeError("TURN_NOT_RESUMABLE","上一回合已结束，此条尚未执行");
+    const posted=await inputInboxService.post({
       sessionId: input.sessionId,
       turnId: input.turnId,
       clientMessageId: input.clientMessageId,
-      delivery: input.delivery ?? (input.content.startsWith("/queue") ? "queue" : "steer"),
-      content: input.delivery === "steer" ? input.content.trim() : input.content.replace(/^\/queue\s*/, "").trim(),
+      delivery,
+      content: input.displayContent!==undefined ? input.content : input.delivery === "steer" ? input.content.trim() : input.content.replace(/^\/queue\s*/, "").trim(),
       attachments: input.attachments ?? [],
+      ...(input.displayContent===undefined?{}:{displayContent:input.displayContent,fileMentions:input.fileMentions}),
       selectedSkills: input.selectedSkills ?? [],
     });
+    if(delivery==="steer" && !await accepts()){
+      if(await inputInboxService.cancel(posted.inputId) || (await inputInboxService.list({sessionId:input.sessionId})).find(function same(i){return i.inputId===posted.inputId;})?.status==="cancelled")
+        throw new RuntimeError("TURN_NOT_RESUMABLE","上一回合已结束，此条尚未执行");
+    }
+    return posted;
   }
 
   /** 将公开 compact 命令委托给压缩协调器。 */

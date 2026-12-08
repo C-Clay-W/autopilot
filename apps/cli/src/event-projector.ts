@@ -88,6 +88,7 @@ function safeTurnFailureReason(value: unknown): string | undefined {
     "reactive compact 失败，已熔断以避免重复请求",
     "视觉分析工具不可用，无法处理图片",
     "图片视觉分析失败，无法继续处理",
+    "视觉理解失败",
     "会话图片不可用或已损坏",
     "Agent Loop 执行失败",
   ];
@@ -157,7 +158,7 @@ function projectEvent(envelope: CliEventEnvelope, projection: CliProjection): Cl
       projection.threadWait = event.phase === "none" ? undefined : { phase: event.phase, pending: event.pending, running: event.running, approvals: event.approvals };
       return { ...base, ...projection.threadWait, type: "thread_wait", phase: event.phase, pending: event.pending, running: event.running, approvals: event.approvals };
     case "reasoning_summary":
-      return { ...base, type: "reasoning_summary", summary: sanitizeText(event.summary) };
+      return { ...base, type: "reasoning_summary", stepId: event.stepId, summary: sanitizeText(event.summary) };
     case "reasoning_delta":
       return { ...base, type: "reasoning_hidden" };
     case "answer_delta":
@@ -250,6 +251,7 @@ function projectEvent(envelope: CliEventEnvelope, projection: CliProjection): Cl
       return {
         ...base,
         type: "model_recovery",
+        stepId: event.stepId,
         reason: safeErrorCode(event.reason) ?? "MODEL_RECOVERY",
         attempt: event.attempt,
         maxAttempts: event.maxAttempts,
@@ -374,7 +376,8 @@ export function createCliEventProjector(options: { now?: () => Date; sessionId?:
     },
     /** 权威身份改变时清除旧审批/问答投影，不伪造事件或恢复凭证。 */
     invalidateObservedTurn(input) {
-      projection = { ...createInitialCliProjection(), turnId: input.turnId, status: input.status };
+      // 当前请求重新校验，已消费事件对应的可读历史仍由本会话持有。
+      projection = { ...createInitialCliProjection(), presentation: projection.presentation, turnId: input.turnId, status: input.status };
       return projection;
     },
     /** 当前交互来自独立安全摘要，不推进正文游标或seenKeys，避免跨页审批吞掉历史正文。 */

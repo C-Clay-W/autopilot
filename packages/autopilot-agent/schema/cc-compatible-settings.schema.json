@@ -22,6 +22,16 @@
         "CLAUDE_CODE_DISABLE_AUTO_UPDATE": { "type": "string" }
       }
     },
+    "sessionModel": {
+      "type": "object", "additionalProperties": false, "required": ["provider", "modelId"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "modelId": { "type": "string", "minLength": 1 }
+      },
+      "description": "用户在会话选择器确认的模型，仅用于新会话初始化。"
+    },
+    "sessionReasoningEffort": { "enum": ["none", "low", "medium", "high", "xhigh", "max"] },
+    "sessionPermissionMode": { "enum": ["ask", "auto_approve", "full_access"] },
     "model": { "type": "string" },
     "availableModels": {
       "type": "array",

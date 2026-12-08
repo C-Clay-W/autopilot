@@ -1,6 +1,6 @@
 /** 备用屏视口滚动/鼠标/划选状态 hook。 */
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Key } from "ink";
 import {
   createScrollViewportState,
@@ -143,10 +143,25 @@ export function useViewport(input: {
     return false;
   }
 
-  useEffect(function resizeTuiViewport() {
-    if (!isViewportMode) return;
-    updateViewportState(resizeScrollViewport(viewportStateRef.current, viewportLines.length, viewportHeight));
-  }, [isViewportMode, viewportLines.length, viewportHeight]);
+  const priorLines=useRef<TimelineVisualLine[]>([]);
+  /** 按阅读行的消息身份及字符位置找回锚点，审批和换行不改变未钉底的阅读位置。 */
+  function restoreAnchor(){
+    if(!isViewportMode)return;
+    const current=viewportStateRef.current;
+    const anchor=priorLines.current[current.scrollTop];
+    const next=resizeScrollViewport(current,viewportLines.length,viewportHeight);
+    if(!current.pinnedToBottom && anchor){
+      let match=-1;
+      for(let i=0;i<viewportLines.length;i++){
+        const line=viewportLines[i]!;
+        if(line.itemId===anchor.itemId && line.sourceStart<=anchor.sourceStart)match=i;
+      }
+      if(match>=0)next.scrollTop=Math.min(match,Math.max(0,next.totalHeight-next.viewportHeight));
+    }
+    priorLines.current=viewportLines;
+    if(next.scrollTop!==current.scrollTop || next.totalHeight!==current.totalHeight || next.viewportHeight!==current.viewportHeight)updateViewportState(next);
+  }
+  useLayoutEffect(restoreAnchor,[isViewportMode,viewportLines,viewportHeight]);
 
   return { viewportState, selection, handleTuiMouseEvent, handleTuiViewportKey };
 }

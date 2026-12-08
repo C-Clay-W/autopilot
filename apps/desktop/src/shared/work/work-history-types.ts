@@ -1,0 +1,6 @@
+// 普通 Web 与 Desktop Work 共用消息、过程和冻结展示引用。
+import type {WorkDiffFile} from "./work-file-types";
+export interface WorkProcessItem { approval?:boolean; active?:boolean; answerRequest?:{id:string;labels:string[]}; prompt?:WorkLine; assistantText?:boolean;groupId?:string; tool?:import("@autopilot-agent/presentation").ToolCallItem; label: string; previewId?: string; detail?: string }
+export interface WorkSkillMention {skillRef:string; label:string; start:number}
+export interface WorkFileMention {path:string;start:number}
+export interface WorkLine { frozenPatch?:WorkDiffFile[]; forkTurnId?:string; inherited?:boolean; createdThreads?:{id:string;title:string;summary:string}[]; fileMentions?:WorkFileMention[]; filePrompt?:boolean; markdownFiles?:string[]; skillRefs?:string[]; skillMentions?:WorkSkillMention[]; todo?:import("@autopilot-agent/presentation").TodoSnapshotItem; compactSequences?:number[]; modelChange?:string; id?:string; role: string; content: string; sourceThread?:string; steps?: string[]; process?: WorkProcessItem[]; status?: string; terminal?:boolean; startedAt?:number; stopSource?:"manual"|"prompt"; taskComplete?:boolean; taskChain?:string; durationMs?: number; turnId?: string; diff?: WorkDiffFile[]; images?: {id:string; name:string}[] }

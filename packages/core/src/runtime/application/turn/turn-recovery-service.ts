@@ -384,7 +384,7 @@ function isTerminalStatus(status: AgentCheckpoint["status"]): boolean {
 /** 将内部 durable Turn 记录收窄为宿主可读取的安全元数据。 */
 function sanitizeTurnForExternal(turn: Turn): Turn {
   const { frozenProviderConfig: _frozenProviderConfig, permissionRevisions: _permissionRevisions, permissionSelectionRevision: _permissionSelectionRevision, frozenRunConfig, ...safeTurn } = turn;
-  const { credentialRef: _credentialRef, rerankPolicy: _rerankPolicy, safetyBudgetVersion: _safetyBudgetVersion, modelRef, ...safeFrozenRunConfig } = frozenRunConfig;
+  const { credentialRef: _credentialRef, rerankPolicy: _rerankPolicy, safetyBudgetVersion: _safetyBudgetVersion, modelRef, ...safeFrozenRunConfig } = frozenRunConfig ?? {};
   return {
     ...safeTurn,
     frozenRunConfig: {

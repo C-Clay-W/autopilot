@@ -8,6 +8,9 @@
 import type { ToolApprovalDecision, ToolRisk } from "../../internal/tools/types";
 import type { ExternalExecutionTarget } from "./external-execution";
 
+/** 已静态核实的项目构建身份；旧的普通命令或路径授权不能匹配。 */
+export function isViteBuildConstraint(value?:string):boolean{return typeof value==="string" && /^cmd:vite:v1:[a-f0-9]{64}$/.test(value);}
+
 /** 用户对一次工具调用审批请求的决定。 */
 export interface ApprovalDecision {
   /** 审批请求唯一标识。 */

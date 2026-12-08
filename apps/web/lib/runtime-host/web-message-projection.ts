@@ -82,8 +82,11 @@ export async function persistUserMessage(
   content: string,
   attachments?: SessionMessage["attachments"],
   clientRecordId?: string,
+  turnId?:string,
+  selectedSkills?: SessionMessage["selectedSkills"],
+  fileMentions?:SessionMessage["fileMentions"],
 ): Promise<SessionMessage> {
-  return appendMessage(runtime, sessionId, { role: "user", content, attachments, clientRecordId });
+  return appendMessage(runtime, sessionId, { role: "user", content, attachments, clientRecordId,turnId,fileMentions,skillRefs:selectedSkills?.map(function ref(s){return s.skillRef;}),skillMentions:selectedSkills?.flatMap(function position(s){return s.mention?[{skillRef:s.skillRef,...s.mention}]:[];}) });
 }
 
 /** 将知识文件的安全文件名与大小写入 Session 展示历史，不进入 Agent transcript。 */

@@ -77,6 +77,7 @@ export function createAgentInputInboxCapability(
   sessionId: string,
   turnId: string,
   imageStore?: import("../ports/session-image-store").SessionImageStore,
+  skillCatalog?: import("../../internal/tools/builtins/skill-tool").AgentSkillsCapability,
 ): import("../../internal/agent-runtime").AgentInputInboxCapability {
   return {
     async drain({ maxDelivery, boundary }) {
@@ -96,9 +97,16 @@ export function createAgentInputInboxCapability(
           if (totalBytes > 20 * 1024 * 1024) throw new Error("图片总大小超过上限");
           images.push({ type: "image-ref", id: loaded.image.id, sha256: loaded.image.sha256, width: loaded.image.width, height: loaded.image.height });
         }
+        const skills=[];
+        for(const ref of item.selectedSkills){
+          if(item.origin?.kind==="thread" || !skillCatalog)continue;
+          const loaded=await skillCatalog.loadSkill({skill:ref.skillRef});
+          if(loaded.skillId!==ref.skillId || loaded.contentHash!==ref.contentHash)throw new Error("引导 Skill 已变更");
+          skills.push({skillId:loaded.skillId,contentHash:loaded.contentHash,content:loaded.content});
+        }
         if (await inbox.consume({ sessionId, inputId: item.inputId, turnId })) {
           // 来源原样交给 Kernel 呈现，不能因共享 user 载体而丢掉“另一会话消息”身份。
-          injected.push({ inputId: item.inputId, content: item.content, ...(item.origin ? { origin: item.origin } : {}), ...(images.length ? { images } : {}) });
+          injected.push({ inputId: item.inputId, content: item.content, ...(skills.length?{skills}:{}), ...(item.origin ? { origin: item.origin } : {}), ...(images.length ? { images } : {}) });
         }
       }
       return injected;

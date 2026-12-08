@@ -1,6 +1,6 @@
 /** Chat 宿主组合根：用现有 Core Runtime 和 Node Chat Ports 装配应用级会话，不经过 Workspace。 */
 import type { RunConfig } from "@autopilot-agent/core";
-import { createNodeChatStorage, createNodeChatCapabilityLoader, createNodeCapabilityLoader, createNodeRagRuntime, createNodeSettingsLoader, type CreateNodeChatStorageOptions, type NodeChatCapabilityLoaderOptions, type NodeChatStorage } from "@autopilot-agent/adapters";
+import { createNodeUserSettingsService, createNodeChatStorage, createNodeChatCapabilityLoader, createNodeCapabilityLoader, createNodeRagRuntime, createNodeSettingsLoader, nodeSystemProxyFetch, type CreateNodeChatStorageOptions, type NodeChatCapabilityLoaderOptions, type NodeChatStorage } from "@autopilot-agent/adapters";
 import { createChatKnowledgeService } from "./chat-knowledge-service";
 import { loadCore } from "../core-loader";
 import { createSettingsRunConfig } from "../settings/runtime-settings";
@@ -25,7 +25,7 @@ export async function createWebChatHost(options: WebChatHostOptions = {}) {
   const controller = new AbortController();
   const env = options.env ?? process.env;
   /** 每次管理操作或新 RAG Turn 从同一 User 快照构造四角色连接。 */
-  function loadRagOptions() { return createNodeRagRuntime({ settings: loaded.settings, userSettingsPath: loaded.paths.user, env }); }
+  function loadRagOptions() { return createNodeRagRuntime({ settings: loaded.settings, userSettingsPath: loaded.paths.user, env, rerankFetch: nodeSystemProxyFetch, embeddingFetch: nodeSystemProxyFetch }); }
   const knowledge = createChatKnowledgeService(storage, controller.signal, env, loadRagOptions);
   const webLoader = createNodeCapabilityLoader({ settingsLoader, env, webSearchFetch: options.webSearchFetch });
   /** 每个 Turn 从最新 User settings 继承主连接视觉角色；显式旧视觉 route 仅作迁移兼容。 */
@@ -36,20 +36,20 @@ export async function createWebChatHost(options: WebChatHostOptions = {}) {
     if (ref && ref.provider !== "firstParty") {
       const route = loaded.settings.providerRoutes[ref.provider];
       if (!route) return undefined;
-      return core.createVisionAnalyzer({ ref, apiProtocol: route.apiProtocol, baseUrl: route.baseUrl, credentialRef: route.credentialRef }, async function resolveConfiguredCredential() { return storage.ports.credentialStore.resolve(route.credentialRef); });
+      return core.createVisionAnalyzer({ ref, apiProtocol: route.apiProtocol, baseUrl: route.baseUrl, credentialRef: route.credentialRef }, async function resolveConfiguredCredential() { return storage.ports.credentialStore.resolve(route.credentialRef); }, nodeSystemProxyFetch);
     }
     if (ref && loaded.settings.firstParty.baseUrl && loaded.settings.firstParty.credentialRef) {
       const credentialRef = loaded.settings.firstParty.credentialRef;
-      return core.createVisionAnalyzer({ ref, apiProtocol: "anthropic-messages", baseUrl: loaded.settings.firstParty.baseUrl, credentialRef }, async function resolveMainCredential() { return storage.ports.credentialStore.resolve(credentialRef); });
+      return core.createVisionAnalyzer({ ref, apiProtocol: "anthropic-messages", baseUrl: loaded.settings.firstParty.baseUrl, credentialRef }, async function resolveMainCredential() { return storage.ports.credentialStore.resolve(credentialRef); }, nodeSystemProxyFetch);
     }
     if (!env.LLM_MODEL || !env.LLM_BASE_URL || !env.TONGYI_API_KEY) return undefined;
-    return core.createVisionAnalyzer({ ref: { provider: "environment", modelId: env.LLM_MODEL }, apiProtocol: "openai-chat-completions", baseUrl: env.LLM_BASE_URL.replace(/\/+$/, ""), credentialRef: { provider: "environment", key: "TONGYI_API_KEY" } }, async function resolveEnvironmentCredential() { return env.TONGYI_API_KEY ? { apiKey: env.TONGYI_API_KEY } : undefined; });
+    return core.createVisionAnalyzer({ ref: { provider: "environment", modelId: env.LLM_MODEL }, apiProtocol: "openai-chat-completions", baseUrl: env.LLM_BASE_URL.replace(/\/+$/, ""), credentialRef: { provider: "environment", key: "TONGYI_API_KEY" } }, async function resolveEnvironmentCredential() { return env.TONGYI_API_KEY ? { apiKey: env.TONGYI_API_KEY } : undefined; }, nodeSystemProxyFetch);
   }
   const runtime = core.createAgentRuntime({
     ports: storage.ports,
     defaultRunConfig: {
       modelSampler: options.modelSampler,
-      modelSamplerFactory: options.modelSampler ? undefined : core.createDefaultModelSamplerFactory(),
+      modelSamplerFactory: options.modelSampler ? undefined : core.createDefaultModelSamplerFactory({ fetch: nodeSystemProxyFetch }),
       async chatLoader(binding) {
         return createNodeChatCapabilityLoader({ loadKnowledge: knowledge.loadKnowledge, ...options.capability, interactiveUi: options.capability?.interactiveUi ?? true, visionAnalyzer: createChatVisionAnalyzer(), storage })(binding);
       },
@@ -80,6 +80,7 @@ export async function createWebChatHost(options: WebChatHostOptions = {}) {
     runtime,
     storage,
     knowledge,
+    readSessionDefaults:createNodeUserSettingsService({homeDirectory:options.homeDirectory}).readSessionDefaults,
     signal: controller.signal,
     /** 停止宿主会取消所属请求，释放 User watcher 和附件维护定时器。 */
     stop,

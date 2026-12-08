@@ -1,17 +1,19 @@
 {
   "name": "@autopilot-agent/web",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
     "build": "next build",
+    "prestart": "node scripts/ensure-production-build.mjs",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint",
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@autopilot-agent/core": "0.4.0",
-    "@autopilot-agent/presentation": "0.4.0",
+    "@autopilot-agent/adapters": "0.5.0",
+    "@autopilot-agent/core": "0.5.0",
+    "@autopilot-agent/presentation": "0.5.0",
     "@json-render/react": "0.21.1",
     "@lancedb/lancedb": "^0.31.0",
     "mammoth": "^1.12.0",

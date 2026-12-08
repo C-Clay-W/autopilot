@@ -6,11 +6,11 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { WebSocket } from "ws";
-import { BrowserCdp, type PageDebugger } from "../src/browser-cdp";
-import { BrowserOccupancy } from "../src/browser-occupancy";
-import { browserUrl, isBrowserAction, isBrowserBounds, isBrowserCommand } from "../src/browser-contract";
-import { browserDriverRequest } from "../src/browser-driver";
-import { browserHistoryUrl, reserveDownload } from "../src/browser-data";
+import { BrowserCdp, type PageDebugger } from "../src/main/browser/browser-cdp";
+import { BrowserOccupancy } from "../src/main/browser/browser-occupancy";
+import { browserUrl, isBrowserAction, isBrowserBounds, isBrowserCommand } from "../src/shared/browser/browser-contract";
+import { browserDriverRequest } from "../src/main/browser/browser-driver";
+import { browserHistoryUrl, reserveDownload } from "../src/main/browser/browser-data";
 
 /** 模拟 debugger 仅记录固定页面的命令，不加载 Electron 或网页。 */
 class Debugger extends EventEmitter implements PageDebugger {
@@ -102,7 +102,7 @@ test("browser history retains ordinary routing and download reservations never o
 
 // 原生截图不启动driver，取消时丢弃迟到结果；收尾失败不能覆盖原始动作错误。
 test("native screenshot keeps trusted PNG bounds and original driver errors", async function nativeCapture() {
-  const { captureBrowserScreenshot, BrowserDriver } = await import("../src/browser-driver");
+  const { captureBrowserScreenshot, BrowserDriver } = await import("../src/main/browser/browser-driver");
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const image = { isEmpty: function empty() { return false; }, getSize: function size() { return { width: 10, height: 10 }; }, toPNG: function encode() { return png; } };
   const result = await captureBrowserScreenshot(async function capture() { return image; }, new AbortController().signal) as any;
@@ -121,7 +121,7 @@ test("native screenshot keeps trusted PNG bounds and original driver errors", as
 // 清理一直未完成时仍在固定期限内返回原动作错误，页面保持未知/暂停语义。
 test("driver cleanup deadline retains original action failure", async function boundedCleanup(context) {
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  const { BrowserDriver } = await import("../src/browser-driver");
+  const { BrowserDriver } = await import("../src/main/browser/browser-driver");
   const original = new Error("BROWSER_ORIGINAL_ACTION_FAILED");
   const driver = new BrowserDriver("unused", { setActive: function active() {}, diagnostics: function diagnostics() { return []; } } as any);
   (driver as any).endpoint = async function fail() { throw original; };

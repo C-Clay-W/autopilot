@@ -5,6 +5,7 @@
 import { createAgentTextMessage, getAgentImageReferences, isAgentToolPairingBalancedAt, validateAgentMessages, type AgentMessage } from "../types/agent-message";
 import type { AgentCompactInput, AgentCompactionResult } from "../agent-runtime";
 import { prepareSessionImages } from "./session-images";
+import { AgentSampleError } from "../lib/llm";
 import type { ModelSampler } from "./model-sampler";
 
 const COMPACTION_SYSTEM_PROMPT = "你是 Agent 上下文压缩器。不得调用工具。以固定八项输出：目标与方向、用户约束、确认决策、完成工作、文件与来源、错误与修复、待办与阻塞、安全与审批范围。只保留可执行事实，不要虚构；图片占位不表示已经看到图片，只有明确的视觉观察才能作为图片事实。";
@@ -101,51 +102,99 @@ function splitMessagesForCompaction(messages: AgentMessage[], preserveRecentTurn
 }
 
 /** 使用当前 Turn 的无工具采样器生成摘要。 */
-async function sampleSummary(input: AgentCompactInput, sampler: ModelSampler, minimumPrefixLength: number): Promise<string> {
+async function sampleSummary(input: AgentCompactInput, sampler: ModelSampler, minimumPrefixLength: number): Promise<{summary:string; recovered:boolean}> {
   input.signal?.throwIfAborted();
   const task = createAgentTextMessage("user", COMPACTION_SYSTEM_PROMPT + "\n仅总结本消息之前的历史，最近保留的回合也可作为理解背景。");
   const maxTokens = Math.min(4_000, Math.max(512, Math.floor(input.targetTokens / 8)));
   const tools = input.tools ?? [];
-  let summaryMessages = input.messages;
-  /** 核算原system/图片、工具schema、尾部摘要任务和实际摘要输出预留。 */
-  function fitsWindow(messages: AgentMessage[]): boolean {
-    return !input.contextWindowTokens || estimateMessageTokens([...messages, task, createAgentTextMessage("system", JSON.stringify(tools))]) + maxTokens <= input.contextWindowTokens;
+  /** 摘要任务、工具 schema 和输出预留一起计入窗口。 */
+  function excess(messages: AgentMessage[]): number {
+    return input.contextWindowTokens ? estimateMessageTokens([...messages, task, createAgentTextMessage("system", JSON.stringify(tools))]) + maxTokens - input.contextWindowTokens : 0;
   }
-  if (!fitsWindow(summaryMessages)) {
-    summaryMessages = input.messages.slice(0, minimumPrefixLength);
-    if (!fitsWindow(summaryMessages)) throw new Error("compact 摘要所需最小历史前缀仍超过当前模型窗口；原上下文已保留，请选择更大窗口模型后重试");
+  /** 每次只为本次摘要输入装配图片；失败时不触碰原历史。 */
+  async function sample(messages: AgentMessage[]): Promise<string> {
+    const prepared = await prepareSessionImages(messages, input.sessionImageStore, input.sessionId, input.supportsImageInput === false, new Set(input.messages.flatMap(getAgentImageReferences).map(function completed(image) { return image.id; })));
+    if (input.supportsImageInput === false) {
+      prepared.messages = prepared.messages.map(function neutralImagePlaceholder(message) {
+        return { ...message, content: message.content.map(function neutralBlock(block) {
+          if (block.type === "text") return { ...block, text: block.text.split("[图片已交由视觉工具分析]").join("[图片引用；摘要调用未观察图片，不能推断图片事实]") };
+          if (block.type === "tool-result") return { ...block, content: block.content.map(function neutralText(item) { return { ...item, text: item.text.split("[图片已交由视觉工具分析]").join("[图片引用；摘要调用未观察图片，不能推断图片事实]") }; }) };
+          return block;
+        }) };
+      });
+    }
+    input.signal?.throwIfAborted();
+    const sampled = await sampler.sample([...prepared.messages, task], tools, { signal: input.signal, imageData: prepared.imageData, maxTokens });
+    input.signal?.throwIfAborted();
+    if (sampled.toolCalls.length > 0) throw new Error("compact 摘要采样器不允许工具调用");
+    const summary = sampled.content.trim();
+    if (!summary || summary.length > MAX_SUMMARY_CHARACTERS) throw new Error("compact 摘要为空或超过安全长度");
+    return summary;
   }
-  const prepared = await prepareSessionImages(summaryMessages, input.sessionImageStore, input.sessionId, input.supportsImageInput === false, new Set(input.messages.flatMap(getAgentImageReferences).map(function completed(image) { return image.id; })));
-  if (input.supportsImageInput === false) {
-    prepared.messages = prepared.messages.map(function neutralImagePlaceholder(message) {
-      return { ...message, content: message.content.map(function neutralBlock(block) {
-        if (block.type === "text") return { ...block, text: block.text.split("[图片已交由视觉工具分析]").join("[图片引用；摘要调用未观察图片，不能推断图片事实]") };
-        if (block.type === "tool-result") return { ...block, content: block.content.map(function neutralText(item) { return { ...item, text: item.text.split("[图片已交由视觉工具分析]").join("[图片引用；摘要调用未观察图片，不能推断图片事实]") }; }) };
-        return block;
-      }) };
-    });
+  let messages = input.messages;
+  let gap = excess(messages);
+  if (gap > 0 && minimumPrefixLength < messages.length) {
+    messages = messages.filter(function prefixOrSystem(m, index) { return index < minimumPrefixLength || m.role === "system"; });
+    gap = excess(messages);
   }
-  const sampled = await sampler.sample([...prepared.messages, task], tools, { signal: input.signal, imageData: prepared.imageData, maxTokens });
-  input.signal?.throwIfAborted();
-  if (sampled.toolCalls.length > 0) throw new Error("compact 摘要采样器不允许工具调用");
-  const summary = sampled.content.trim();
-  if (!summary || summary.length > MAX_SUMMARY_CHARACTERS) throw new Error("compact 摘要为空或超过安全长度");
-  return summary;
+  const latestUser = [...input.messages].reverse().find(function user(m) { return m.role === "user" && m.content[0]?.type !== "tool-result"; });
+  for (let retries = 0; ; retries++) {
+    input.signal?.throwIfAborted();
+    if (gap <= 0) {
+      try { return {summary:await sample(messages),recovered:retries>0}; } catch (error) {
+        input.signal?.throwIfAborted();
+        if (!(error instanceof AgentSampleError) || error.code !== "CONTEXT_OVERFLOW") throw error;
+        gap = error.contextOverflowTokens ?? 0;
+      }
+    }
+    // 原始历史已通过 canonical 校验。一次 assistant 回复及其紧随的所有工具结果同组。
+    const groups: AgentMessage[][] = [];
+    let group: AgentMessage[] = [];
+    for (const message of messages) {
+      if (message.role === "system") continue;
+      if (message.content[0]?.type !== "tool-result" && group.some(function answered(m) { return m.role === "assistant"; })) {
+        groups.push(group);
+        group = [];
+      }
+      group.push(message);
+    }
+    if (group.length) groups.push(group);
+    const protectedIndex = groups.findIndex(function recent(g) { return !!latestUser && g.includes(latestUser); });
+    const limit = Math.min(groups.length - 1, protectedIndex < 0 ? groups.length : protectedIndex);
+    if (retries >= 3 || limit < 1) throw new Error("compact 摘要输入超过模型窗口，无法继续裁剪；原上下文已保留");
+    let count = 0;
+    if (gap > 0) {
+      let removed = 0;
+      while (count < limit && removed < gap) removed += estimateMessageTokens(groups[count++]!);
+    } else count = Math.min(limit, Math.max(1, Math.ceil(groups.length / 5)));
+    const dropped = new Set(groups.slice(0, count).flat());
+    messages = messages.filter(function keep(m) { return !dropped.has(m); });
+    gap = excess(messages);
+  }
 }
 
 /** 压缩 V2 canonical 历史，并在返回前再次验证完整工具配对。 */
 export async function compactMessages(input: AgentCompactInput): Promise<AgentCompactionResult> {
+  input.signal?.throwIfAborted();
   const normalized = validateAgentMessages(input.messages);
   const preTokens = estimateMessageTokens(normalized);
   const systemMessages = normalized.filter(function isSystem(message) { return message.role === "system"; });
-  const { oldMessages, preservedTail, preservedFromIndex } = splitMessagesForCompaction(normalized, input.preserveRecentTurns, input.targetTokens);
+  let { oldMessages, preservedTail, preservedFromIndex } = splitMessagesForCompaction(normalized, input.preserveRecentTurns, input.targetTokens);
   if (!oldMessages.length) {
     if (preTokens > input.targetTokens) throw new Error("compact 后上下文仍超过目标预算");
     // 无可压缩历史：消息投影保持原样，显式标记 skipped，宿主不得再以空 summary 推断。
     return { outcome: "skipped", reason: "no_compactable_history", summary: "", messages: normalized, preTokens, postTokens: preTokens, preservedFromIndex };
   }
   if (!input.sampler) throw new Error("compact 缺少当前 Turn 的摘要采样器");
-  const summary = await sampleSummary({ ...input, messages: normalized }, input.sampler, preservedFromIndex);
+  const {summary,recovered} = await sampleSummary({ ...input, messages: normalized }, input.sampler, preservedFromIndex);
+  // 当常规尾部预算连最近用户回合也容纳不下时，恢复不能把这条用户输入一起丢掉。
+  if (recovered && !preservedTail.length) {
+    const recent = groupMessages(oldMessages).at(-1);
+    if (recent?.startsWithUser) {
+      preservedTail = recent.messages;
+      preservedFromIndex = normalized.indexOf(preservedTail[0]!);
+    }
+  }
   const messages = validateAgentMessages([...systemMessages, createAgentTextMessage("system", `已压缩历史摘要（${input.trigger}）：\n${summary}`), ...preservedTail]);
   const postTokens = estimateMessageTokens(messages);
   if (postTokens > input.targetTokens) throw new Error("compact 后上下文仍超过目标预算");

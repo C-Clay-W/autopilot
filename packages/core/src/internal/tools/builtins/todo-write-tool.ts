@@ -127,7 +127,7 @@ function countTodos(todos: TodoWriteInput["todos"]): TodoCounts {
 export function createTodoWriteTool(): AgentToolDefinition<TodoWriteInput, TodoWriteResult> {
   return {
     name: "todo_write",
-    description: `提交当前任务链的完整 Todo 列表，整表替换上一快照（最多 ${MAX_TODO_ITEMS} 项；清空时提交 todos: []）。复杂多阶段、多子任务、跨多个文件/层或需要验证收口的任务应主动使用；只读多阶段也适用。仅单一平凡步骤、简单问答或纯对话跳过；难以判断时使用。进入新阶段前把对应项标为 in_progress；每完成一项立即标 completed；发现新工作时立即提交包含新增项的完整列表，不要批量延迟更新。每项包含 content（静态展示）、activeForm（执行中活动文案）和 status；存在未完成项时必须恰好一项 in_progress；所有 content 唯一。Todo 只描述计划状态：验证失败、实施不完整或存在未解决错误时不得把对应项标为 completed，必要时保持 in_progress 并在正文说明。修改多个工作区文件前，可在同一调用中附带 fileTargets 声明完整清单（path 为工作区相对路径，operation 为 create 表示 write_file 写入/新建、edit 表示 edit_file 编辑）：用户一次批准后，本任务内对清单内文件的对应修改不再逐个弹审批；新增加的文件需要再次声明增量清单。已知要修改多个工作区外文件时，改用 externalFileTargets 声明绝对路径清单，用户单独一次批准后本任务内对清单内精确文件的对应修改自动放行；两类清单不能混在一次调用，需分两次提交。只改一两个文件或仅只读时不要使用 fileTargets/externalFileTargets。`,
+    description: `提交当前任务链的完整 Todo 列表，整表替换上一快照（最多 ${MAX_TODO_ITEMS} 项；清空时提交 todos: []）。已有计划且只需核查、实施、记录时直接按计划推进。用户明确要求清单或需要跟踪独立依赖时建表；仅申报批量文件权限时传空 todos 和对应文件清单，保留已有进度；简单排查、问答和少量直接操作跳过。进入新阶段前把对应项标为 in_progress；每完成一项立即标 completed；发现新工作时立即提交包含新增项的完整列表，不要批量延迟更新。每项包含 content（静态展示）、activeForm（执行中活动文案）和 status；存在未完成项时必须恰好一项 in_progress；所有 content 唯一。Todo 只描述计划状态：验证失败、实施不完整或存在未解决错误时不得把对应项标为 completed，必要时保持 in_progress 并在正文说明。修改多个工作区文件前，可在同一调用中附带 fileTargets 声明完整清单（path 为工作区相对路径，operation 为 create 表示 write_file 写入/新建、edit 表示 edit_file 编辑）：用户一次批准后，本任务内对清单内文件的对应修改不再逐个弹审批；新增加的文件需要再次声明增量清单。已知要修改多个工作区外文件时，改用 externalFileTargets 声明绝对路径清单，用户单独一次批准后本任务内对清单内精确文件的对应修改自动放行；两类清单不能混在一次调用，需分两次提交。只改一两个文件或仅只读时不要使用 fileTargets/externalFileTargets。`,
     inputSchema,
     metadata: {
       effect: "none",

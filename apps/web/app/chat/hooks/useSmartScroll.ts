@@ -5,7 +5,7 @@
  */
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type SmartScrollMode = "pinned" | "free";
 
@@ -20,6 +20,8 @@ interface SmartScrollUpdate {
 }
 
 interface UseSmartScrollOptions {
+  /** Work 保留实例的实际可见状态；未传时沿用普通 Chat 跟随。 */
+  active?:boolean;
   sessionId: string;
 }
 
@@ -78,8 +80,40 @@ function getCurrentState(state: SmartScrollRuntimeState, sessionId: string): Sma
   return state.sessionId === sessionId ? state : createInitialState(sessionId);
 }
 
+const readingBlocks=".prose :is(p,h1,h2,h3,h4,h5,h6,li,pre,tr),[data-work-prompt]";
+/** 从可见消息或过程中的段落取书签，记录实际节点和重绘后可查找的位置。 */
+function readWorkBookmark(container:HTMLElement,sessionId:string){
+  const top=container.getBoundingClientRect().top;
+  let covering:HTMLElement|undefined,first:HTMLElement|undefined,block:HTMLElement|undefined;
+  for(const el of container.querySelectorAll<HTMLElement>("[data-reading-anchor]")){
+    const rect=el.getBoundingClientRect();
+    if(!rect.height || rect.bottom<=top)continue;
+    if(rect.top>top+container.clientHeight)break;
+    if(rect.top<=top)covering=el;else first??=el;
+  }
+  if(covering){
+    for(const el of covering.querySelectorAll<HTMLElement>(readingBlocks)){
+      const rect=el.getBoundingClientRect();
+      if(rect.height && rect.bottom>top){if(rect.top<=top+container.clientHeight)block=el;break;}
+    }
+  }
+  const node=block??first??covering;
+  const scope=node?.closest<HTMLElement>("[data-reading-anchor]");
+  return {sessionId,node,key:scope?.dataset.readingAnchor,block:block?Array.from(scope?.querySelectorAll(readingBlocks)??[]).indexOf(block):-1,
+    text:block?.textContent?.slice(0,80),offset:node?node.getBoundingClientRect().top-top:0,top:container.scrollTop};
+}
+
+/** 消息重绘时优先找回同段文字；短暂空投影保留书签直到内容到达。 */
+function locateBookmark(container:HTMLElement,saved:ReturnType<typeof readWorkBookmark>){
+  if(saved.node && container.contains(saved.node) && saved.node.getClientRects().length && (!saved.text || saved.node.textContent?.startsWith(saved.text)))return saved.node;
+  const scope=saved.key?container.querySelector<HTMLElement>('[data-reading-anchor="'+CSS.escape(saved.key)+'"]'):undefined;
+  if(saved.block<0)return scope;
+  const blocks=Array.from(scope?.querySelectorAll<HTMLElement>(readingBlocks)??[]);
+  return (saved.text && !blocks[saved.block]?.textContent?.startsWith(saved.text)?blocks.find(function same(b){return b.textContent?.startsWith(saved.text!);}):undefined)??blocks[saved.block];
+}
+
 /** 管理单个聊天 Session 的 Pinned / FreeScroll 状态与未读进展计数。 */
-export function useSmartScroll({ sessionId }: UseSmartScrollOptions) {
+export function useSmartScroll({ sessionId,active }: UseSmartScrollOptions) {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -98,21 +132,76 @@ export function useSmartScroll({ sessionId }: UseSmartScrollOptions) {
     pinnedRef.current = currentState.mode === "pinned";
   }, [currentState.mode, sessionId]);
 
-  /** 用户主动滚动时仅依据真实容器距离切换模式；我们自己的跟随滚动在窗口内不做重新分类。 */
-  const handleScroll = useCallback(function handleScroll(): void {
-    const container = containerRef.current;
-    if (!container) return;
-    if (isProgrammaticScrollWindow(Date.now(), programmaticScrollUntil.current)) return;
-    setState(function updateViewportState(previous) {
-      const current = getCurrentState(previous, sessionId);
-      return { ...getSmartScrollStateOnViewportChange(current, isNearBottom(container.scrollHeight, container.scrollTop, container.clientHeight)), sessionId, updateVersion: current.updateVersion };
+  const bookmark=useRef<ReturnType<typeof readWorkBookmark>|null>(null);
+  const measuredTop=useRef(-1);
+  const userScrollUntil=useRef(0);
+  const fadeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+
+  /** 所有显式跳转同步更新跟随意图，避免下一帧贴底覆盖用户选择。 */
+  const jumpToReading=useCallback(function jumpToReading(prompt?:HTMLElement){
+    const node=containerRef.current;
+    if(!node?.clientHeight)return;
+    if(prompt)node.scrollTop+=prompt.getBoundingClientRect().top-node.getBoundingClientRect().top-(node.clientHeight-Math.min(prompt.offsetHeight,node.clientHeight))/2;
+    else node.scrollTop=0;
+    const end=node.scrollHeight-node.scrollTop-node.clientHeight<=2;
+    measuredTop.current=node.scrollTop;
+    pinnedRef.current=end;
+    bookmark.current=end?null:readWorkBookmark(node,sessionId);
+    setState(function jump(old){return {...getSmartScrollStateOnViewportChange(getCurrentState(old,sessionId),end),sessionId,updateVersion:old.updateVersion};});
+  },[sessionId]);
+
+  /** Work 尺寸和正文重绘在绘制前校正；已记录的程序位移不会点亮滚动条。 */
+  useLayoutEffect(function observeWorkReading(){
+    const node=containerRef.current,content=contentRef.current;
+    if(!active || !node || !content)return;
+    if(bookmark.current?.sessionId!==sessionId)bookmark.current=null;
+    const align = function align(){
+      if(!node.clientHeight)return;
+      const saved=bookmark.current;
+      if(!saved)node.scrollTop=node.scrollHeight;
+      else{
+        const anchor=locateBookmark(node,saved);
+        if(anchor && anchor.getClientRects().length){node.scrollTop+=anchor.getBoundingClientRect().top-node.getBoundingClientRect().top-saved.offset;saved.node=anchor;}
+        else node.scrollTop=saved.top;
+      }
+      measuredTop.current=node.scrollTop;
+    };
+    function input(){userScrollUntil.current=performance.now()+750;}
+    function key(e:KeyboardEvent){if(!e.defaultPrevented && /^(ArrowUp|ArrowDown|Home|End|PageUp|PageDown| )$/.test(e.key) && (e.key!==" " || e.target===node))input();}
+    const drag = function drag(e:PointerEvent){if(e.buttons===1 && e.clientX>=node.getBoundingClientRect().right-16)input();};
+    node.addEventListener("wheel",input,{passive:true});node.addEventListener("touchmove",input,{passive:true});
+    node.addEventListener("keydown",key);node.addEventListener("pointerdown",drag);node.addEventListener("pointermove",drag);
+    align();
+    const size=new ResizeObserver(align);size.observe(content);size.observe(node);
+    const changes=new MutationObserver(align);changes.observe(content,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:["open","hidden","aria-expanded"]});
+    return function leave(){
+      size.disconnect();changes.disconnect();clearTimeout(fadeTimer.current);delete node.dataset.scrolling;userScrollUntil.current=0;
+      node.removeEventListener("wheel",input);node.removeEventListener("touchmove",input);node.removeEventListener("keydown",key);node.removeEventListener("pointerdown",drag);node.removeEventListener("pointermove",drag);
+    };
+  },[sessionId,active]);
+
+  /** 只根据真实输入产生的 Work 位移更新段落书签。 */
+  const handleScroll = useCallback(function handleScroll(){
+    const node=containerRef.current;
+    if(!node?.clientHeight || active===false)return;
+    if(active){
+      if(node.scrollTop===measuredTop.current || performance.now()>userScrollUntil.current)return;
+      measuredTop.current=node.scrollTop;
+      node.dataset.scrolling="true";clearTimeout(fadeTimer.current);
+      fadeTimer.current=setTimeout(function fade(){delete node.dataset.scrolling;},700);
+    }else if(isProgrammaticScrollWindow(Date.now(),programmaticScrollUntil.current))return;
+    const near=active?node.scrollHeight-node.scrollTop-node.clientHeight<=2:isNearBottom(node.scrollHeight,node.scrollTop,node.clientHeight);
+    if(active){pinnedRef.current=near;bookmark.current=near?null:readWorkBookmark(node,sessionId);}
+    setState(function viewport(previous){
+      const current=getCurrentState(previous,sessionId);
+      return {...getSmartScrollStateOnViewportChange(current,near),sessionId,updateVersion:current.updateVersion};
     });
-  }, [sessionId]);
+  },[sessionId,active]);
 
   /** 用户滚轮/触摸/键盘操作立即接管滚动权，清除程序滚动窗口；随后的 scroll 事件恢复按用户意图分类。 */
   useEffect(function listenUserInterruption() {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || active!==undefined) return;
     const markUserInterruption = function markUserInterruption(): void {
       programmaticScrollUntil.current = 0;
     };
@@ -124,19 +213,19 @@ export function useSmartScroll({ sessionId }: UseSmartScrollOptions) {
       container.removeEventListener("touchstart", markUserInterruption);
       container.removeEventListener("keydown", markUserInterruption);
     };
-  }, [sessionId]);
+  }, [sessionId,active]);
 
   /** pinned 时按帧合并跟随内容与视口尺寸变化；free 阅读历史时不强拉，只累计未读。 */
   useEffect(function followSizeChanges() {
     const container = containerRef.current;
-    if (!container || typeof ResizeObserver === "undefined") return;
+    if (active!==undefined || !container || typeof ResizeObserver === "undefined") return;
     let frame: number | null = null;
     const schedulePinnedFollow = function schedulePinnedFollow(): void {
       if (frame !== null) return;
       frame = window.requestAnimationFrame(function followIfPinned() {
         frame = null;
         const target = containerRef.current;
-        if (!target || !pinnedRef.current) return;
+        if (!target?.clientHeight || !pinnedRef.current) return;
         scrollToLatest(target, "auto", programmaticScrollUntil);
       });
     };
@@ -147,18 +236,20 @@ export function useSmartScroll({ sessionId }: UseSmartScrollOptions) {
       observer.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [sessionId]);
+  }, [sessionId,active]);
 
   /** 用户选择查看最新进展后恢复 Pinned，并按系统动态效果偏好滚动。 */
   const showLatest = useCallback(function showLatest(): void {
     const container = containerRef.current;
     if (!container) return;
+    bookmark.current=null;pinnedRef.current=true;
     setState(function pinLatestProgress(previous) {
       const current = getCurrentState(previous, sessionId);
       return { ...current, mode: "pinned", unreadCount: 0 };
     });
-    scrollToLatest(container, prefersReducedMotion() ? "auto" : "smooth", programmaticScrollUntil);
-  }, [sessionId]);
+    scrollToLatest(container, active || prefersReducedMotion() ? "auto" : "smooth", programmaticScrollUntil);
+    measuredTop.current=container.scrollTop;
+  }, [sessionId,active]);
 
   /** 接收一次新的聊天进展；FreeScroll 只累计未读，Pinned 才在 DOM 更新后跟随到底部。 */
   const notifyNewProgress = useCallback(function notifyNewProgress(): void {
@@ -172,14 +263,14 @@ export function useSmartScroll({ sessionId }: UseSmartScrollOptions) {
   /** 在 React 提交消息 DOM 后，仅让仍处于 Pinned 状态的视口自动跟随。 */
   useEffect(function followContentUpdates() {
     const container = containerRef.current;
-    if (!container || currentState.mode !== "pinned") return;
+    if (active!==undefined || !container || currentState.mode !== "pinned") return;
     const frame = window.requestAnimationFrame(function followPinnedViewport() {
-      scrollToLatest(container, "auto", programmaticScrollUntil);
+      if(container.clientHeight)scrollToLatest(container, "auto", programmaticScrollUntil);
     });
     return function cancelPinnedViewportFrame() {
       window.cancelAnimationFrame(frame);
     };
-  }, [currentState.mode, currentState.updateVersion, sessionId]);
+  }, [currentState.mode, currentState.updateVersion, sessionId,active]);
 
-  return { containerRef, contentRef, isPinned: currentState.mode === "pinned", unreadCount: currentState.unreadCount, handleScroll, showLatest, notifyNewProgress };
+  return { containerRef, contentRef, isPinned: currentState.mode === "pinned", unreadCount: currentState.unreadCount, handleScroll, showLatest, jumpToReading, notifyNewProgress };
 }

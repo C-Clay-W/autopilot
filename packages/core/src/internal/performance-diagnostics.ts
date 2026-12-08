@@ -20,12 +20,13 @@ function getPerformanceDiagnosticBuffer(): PerformanceDiagnosticRecord[] {
 }
 
 /** 记录一个可安全落盘的性能诊断点。 */
-export function recordPerformanceDiagnostic(point: string, eventType: string, durationMs?: number): void {
+export function recordPerformanceDiagnostic(point: string, eventType: string, durationMs?: number, counters?:{queuedSnapshots:number}): void {
   if (process.env.AUTOPILOT_PERF_DIAGNOSTICS !== "1") return;
   const record: PerformanceDiagnosticRecord = {
     version: 1,
     point,
     eventType,
+    ...counters,
     monotonicMs: Number(performance.now().toFixed(3)),
     ...(durationMs === undefined ? {} : { durationMs: Number(durationMs.toFixed(3)) }),
   };

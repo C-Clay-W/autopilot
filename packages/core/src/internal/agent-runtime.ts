@@ -150,7 +150,7 @@ export interface AgentOptions {
   credentialStore?: CredentialStore;
   /** 当前 Runtime 的后台 JobService；只在 Work Turn 注入完整绑定后注册管理工具。 */
   jobs?: JobService;
-  jobBinding?: { workspaceId: string; sessionId: string; turnId: string };
+  jobBinding?: { workspaceId: string; sessionId: string; turnId: string; allowedTools?: readonly string[] };
   /** Stage 15 私有 mutation store；仅 Runtime 应用层可绑定。 */
   fileMutationStore?: FileMutationStore;
   /** 当前 Turn 冻结的沙箱绑定（Talk-Plan0917 Stage 3）；缺失时 run_command fail-closed。 */
@@ -164,6 +164,8 @@ export interface AgentOptions {
 
 /** 应用层已校验并领取的新用户输入；不携带浏览器路径、工具参数或 checkpoint。 */
 export interface AgentInjectedInput {
+  /** 投递安全边界重新加载且通过冻结身份校验的 Skill。 */
+  skills?: Array<{skillId:string;contentHash:string;content:string}>;
   inputId: string;
   content: string;
   images?: Array<Extract<import("./types/agent-message").AgentContentBlock, { type: "image-ref" }>>;
@@ -405,7 +407,7 @@ export type AgentLoopEvent =
   | { type: "context_compact_failed"; turnId: string; trigger: "auto" | "proactive" | "reactive"; error: string }
   | { type: "context_compact_circuit_open"; turnId: string; trigger: "reactive" }
   /** Context Usage 安全展示事件；usage 只含数字与固定枚举，null 仅用于明确清空旧状态，同值不重复发射。 */
-  | { type: "context_usage_updated"; turnId: string; usage: ContextUsageView | null;
+  | { type: "context_usage_updated"; turnId: string; manualCompacted?:true; manualCompactTokens?: { before: number; after: number }; usage: ContextUsageView | null;
       /**
        * 同一安全边界的 Turn 累计用量汇总；与 usage 一同刷新、一同去重。
        * 旧 transcript 事件缺少该字段时表示"无新事实"，宿主保留已有展示，不清空。
@@ -539,10 +541,15 @@ export function createAgentRuntime(options: AgentOptions = {}) {
   if (!isChat && options.jobs && options.jobBinding && options.workspaceRoot) {
     const binding = { workspaceId: options.jobBinding.workspaceId, sessionId: options.jobBinding.sessionId };
     const scopedJobs = options.jobs.forSession(binding);
-    registry.register(createStartBackgroundJobTool({ jobs: options.jobs, workspaceId: binding.workspaceId, workspaceRoot: options.workspaceRoot, sessionId: binding.sessionId, turnId: options.jobBinding.turnId }));
-    registry.register(createListBackgroundJobsTool(scopedJobs));
-    registry.register(createReadBackgroundJobTool(scopedJobs));
-    registry.register(createStopBackgroundJobTool(scopedJobs));
+    /** 原组只限制这四个工具，注册表仍执行当前回合的通用 capability ceiling。 */
+    function registerJobTool<TInput, TOutput>(tool: import("./tools/types").AgentToolDefinition<TInput, TOutput>): void {
+      const allowed = options.jobBinding?.allowedTools;
+      if (!allowed || allowed.includes(tool.name)) registry.register(tool);
+    }
+    registerJobTool(createStartBackgroundJobTool({ jobs: options.jobs, workspaceId: binding.workspaceId, workspaceRoot: options.workspaceRoot, sessionId: binding.sessionId, turnId: options.jobBinding.turnId }));
+    registerJobTool(createListBackgroundJobsTool(scopedJobs));
+    registerJobTool(createReadBackgroundJobTool(scopedJobs));
+    registerJobTool(createStopBackgroundJobTool(scopedJobs));
   }
   // Work 内置预览（Talk-Plan0908 Stage1）：仅受信宿主注入能力且存在 Turn 绑定时注册；Chat/CLI 永不注册。
   if (!isChat && options.browser && options.browserBinding) registry.register(createBrowserTool(options.browser, options.browserBinding, options.sessionImageStore, options.jobs && options.jobBinding && options.workspaceRoot ? { jobs: options.jobs, workspaceId: options.jobBinding.workspaceId, workspaceRoot: options.workspaceRoot } : undefined));
@@ -639,8 +646,8 @@ export function createAgentRuntime(options: AgentOptions = {}) {
     }
     const environmentContext = createAgentTextMessage("system", getRuntimeEnvironmentContext(options.workspaceRoot));
     const behaviorContext = createAgentTextMessage("system", `【模型行为规范】\n${behaviorProfile.instructions}`);
-    const mutationWorkflowContext = createAgentTextMessage("system", "write_file 和 edit_file 成功结果中的落盘校验仅确认实际磁盘字节与预期一致；按任务复杂度审阅返回差异、按需读取目标范围并执行必要定向验证。物理写入成功不代表业务或运行正确；旧任务的待验证文件需完整读回后才能结束。");
-    const todoWorkflowContext = createAgentTextMessage("system", "Todo 使用策略：todo_write 是当前任务链的内部进度表，由你自主判断是否调用，不依赖用户明确提出。任务有 3 个及以上可验证阶段、包含多个相互依赖子任务、跨多个文件或层、需要实施验证或收口时，开始工作前主动建表，并在进入新阶段、发现新工作和每完成一项后立即更新完整列表。只读不等于简单：多阶段只读分析也应建表。仅在单一平凡步骤、简单问答或纯对话时跳过；难以判断时使用 todo_write。用户明确要求创建 Todo 只是兜底信号，不是调用前提。Todo 只描述计划进度，未验证或失败的事项必须保持 in_progress，不得标为 completed。");
+    const mutationWorkflowContext = createAgentTextMessage("system", "批量迁移先用 grep_files 定位引用，按文件合批 read_file 覆盖各目标待改行，再对已读且版本仍匹配的目标发起 edit_file。遇到 FILE_NOT_READ，先合批补读缺失目标的待改范围，按读回内容仅重试对应失败项，避免重复已成功的编辑。write_file 和 edit_file 成功结果中的落盘校验仅确认实际磁盘字节与预期一致；按任务复杂度审阅返回差异、按需读取目标范围并执行必要定向验证。物理写入成功不代表业务或运行正确；旧任务的待验证文件需完整读回后才能结束。");
+    const todoWorkflowContext = createAgentTextMessage("system", "Todo 使用策略：已有计划且只需核查、实施、记录时直接按计划推进。仅当用户明确要求清单或有独立依赖需要跟踪时建 Todo，再按阶段更新。仅申请批量文件修改时，todo_write 传文件清单及空 todos，不另建进度表。简单排查、问答及少量直接操作跳过。仅问原因时直接解释；明确续做时沿用已有未完清单，保留完成项并更新剩余事项。Todo 只描述计划进度，未验证或失败的事项必须保持 in_progress，不得标为 completed。");
     const webWorkflowInstructions = getWebWorkflowInstructions(options.web);
     const webWorkflowContext = webWorkflowInstructions
       ? createAgentTextMessage("system", webWorkflowInstructions)
@@ -671,7 +678,8 @@ export function createAgentRuntime(options: AgentOptions = {}) {
       const text = getAgentMessageText(result[index]);
       if (text.startsWith("【产品身份】")) result[index] = environmentContext;
       else if (text.startsWith("【模型行为规范】") || text.startsWith("你是 Autopilot 的执行模型。")) result[index] = behaviorContext;
-      else if (text.startsWith("任何 write_file 或 edit_file 成功后") || text.startsWith("write_file 和 edit_file 成功结果")) result[index] = mutationWorkflowContext;
+      else if (text.startsWith("Todo 使用策略：")) result[index] = todoWorkflowContext;
+      else if (text.startsWith("任何 write_file 或 edit_file 成功后") || text.startsWith("批量迁移先用 grep_files 定位引用，按文件合批 read_file 覆盖各目标待改行，再对已读且版本仍匹配的目标发起 edit_file。遇到 FILE_NOT_READ，先合批补读缺失目标的待改范围，按读回内容仅重试对应失败项，避免重复已成功的编辑。write_file 和 edit_file 成功结果")) result[index] = mutationWorkflowContext;
     }
     const firstSystemIndex = result.findIndex((message) => message.role === "system");
     if (!hasRuntimeSystemContext) {

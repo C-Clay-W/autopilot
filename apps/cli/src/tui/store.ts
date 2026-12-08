@@ -152,12 +152,18 @@ export function createCliTuiStore(): CliTuiStore & { recordTask(id: string, cont
         listeners.delete(listener);
       };
     },
-    recordPrompt(content: string, displayAsActive: boolean | "history" = true): string | undefined {
+    recordForkReply(id:string,content:string){
+      const key="fork-answer:"+id;
+      if(snapshot.transcript.some(function shown(row){return row.key===key;}))return;
+      publish({...snapshot,transcript:[...snapshot.transcript,{kind:"notice",key,message:content,persistent:true}]});
+    },
+    recordPrompt(content: string, displayAsActive: boolean | "history" = true, messageId?:string): string | undefined {
       const trimmed = content.trim();
       if (!trimmed) return undefined;
       // 运行中的 steer/queue 由已确认的 inputId 单独记录，避免发送前伪造成功展示。
       if (displayAsActive === false) return undefined;
-      const key = "prompt:" + String(promptIndex++);
+      const key = messageId ? "history-prompt:"+messageId : "prompt:" + String(promptIndex++);
+      if(messageId && snapshot.transcript.some(function shown(row){return row.key===key;}))return key;
       publish({
         ...snapshot,
         // info 是下一次 Turn 之前的临时反馈；新 prompt 被接收后必须立即消费，不能留在新 Turn 的输入区上方。
@@ -179,11 +185,12 @@ export function createCliTuiStore(): CliTuiStore & { recordTask(id: string, cont
     /** 在异步投递之前捕获真实提交位置。 */
     captureInputPosition() { return { ...captureTuiInputPosition(snapshot.liveTurnId, snapshot.liveEvents, snapshot.livePresentation), order: submissionOrder++ }; },
     /** 成功投递后才外显原文，消费与回调的先后次序不改变所属轮。 */
-    addPendingPrompt(content: string, input: { inputId: string; delivery: "steer" | "queue" }, position = captureTuiInputPosition(snapshot.liveTurnId, snapshot.liveEvents, snapshot.livePresentation)): void {
+    addPendingPrompt(content: string, input: { inputId: string; delivery: "steer" | "queue" }, submittedAt?:ReturnType<typeof captureTuiInputPosition>): void {
       if (!content.trim() || submittedInputIds.has(input.inputId)) return;
       submittedInputIds.add(input.inputId);
       const consumed = settledInputIds.has(input.inputId);
       const settledPosition = consumedPositions.get(input.inputId);
+      const position=submittedAt ?? settledPosition ?? captureTuiInputPosition(snapshot.liveTurnId,snapshot.liveEvents,snapshot.livePresentation);
       const target = input.delivery === "steer" && position.turnId && (!settledPosition || settledPosition.turnId === position.turnId) ? position : settledPosition;
       if (target) putInput(content, input, target, consumed);
       if (consumed || (position.turnId && cancelledTurns.has(position.turnId))) { publish(snapshot); return; }
@@ -265,11 +272,12 @@ export function createCliTuiStore(): CliTuiStore & { recordTask(id: string, cont
       }
       // Esc 后只等待 Runtime 的终态；取消请求之后已经在途的回答/工具尾部事件不再进入可见时间线。
       if (snapshot.cancellationRequested && snapshot.liveTurnId === event.turnId && !(event.type === "status" && isTerminalStatus(event.status))) return;
-      if (event.type === "turn_started" && finalizedTurns.delete(event.turnId)) {
-        snapshot = { ...snapshot, transcript: snapshot.transcript.filter(function previousSegment(item) { return item.kind !== "turn" || item.turnId !== event.turnId; }) };
-      }
       const currentEvents = eventsByTurn.get(event.turnId) ?? [];
       if (currentEvents.some(function hasSequence(item): boolean { return item.type === event.type && item.seq === event.seq; })) return;
+      if (event.type === "turn_started" && finalizedTurns.delete(event.turnId)) {
+        cancelledTurns.delete(event.turnId);
+        snapshot = { ...snapshot, transcript: snapshot.transcript.filter(function previousSegment(item) { return item.kind !== "turn" || item.turnId !== event.turnId; }) };
+      }
       const nextEvents: CliTuiTimelineEvent[] = [...currentEvents, event];
       eventsByTurn.set(event.turnId, nextEvents);
       presentationByTurn.set(event.turnId, projection.presentation);
@@ -330,6 +338,16 @@ export function createCliTuiStore(): CliTuiStore & { recordTask(id: string, cont
       }
       snapshot = nextSnapshot;
       if (event.type === "status" && isTerminalStatus(event.status)) {
+        const ended=["completed","failed","interrupted"].includes(event.status);
+        if(ended)cancelledTurns.add(event.turnId);
+        const unconsumed=nextEvents.filter(function missed(e):e is Extract<CliTuiTimelineEvent,{type:"tui_input_consumed"}>{return ended && e.type==="tui_input_consumed" && e.delivery==="steer" && e.consumed===false;});
+        if(unconsumed.length){
+          const ids=new Set(unconsumed.map(function id(e){return e.inputId;}));
+          const events=nextEvents.map(function end(e){return e.type==="tui_input_consumed" && ids.has(e.inputId)?{...e,cancelled:true}:e;});
+          eventsByTurn.set(event.turnId,events);
+          snapshot={...snapshot,liveEvents:events,pendingInputs:snapshot.pendingInputs.filter(function keep(i){return !ids.has(i.inputId);})};
+          this.addNotice("上一回合已结束，未消费的引导尚未执行。按 ↑ 取回原文后可重新发送。");
+        }
         finalizeTurn(event.turnId, event.status);
       }
       if (event.type === "answer_delta") {

@@ -114,7 +114,11 @@ describe("CLI parser", function cliParserSuite() {
   });
 
   it("输入普通斜线可发现全部命令并按前缀过滤", function suggestsSlashCommands() {
-    expect(getSlashCommandSuggestions("/").map(function commandName(command) { return command.name; })).toHaveLength(12);
+    expect(getSlashCommandSuggestions("/").map(function commandName(command) { return command.name; })).toHaveLength(14);
+    expect(parseSlashAction("/fork")).toEqual({kind:"action",action:{type:"fork_session",atTurnId:undefined}});
+    expect(parseSlashAction("/fork exact-turn")).toEqual({kind:"action",action:{type:"fork_session",atTurnId:"exact-turn"}});
+    expect(parseSlashAction("/fork a b").kind).toBe("error");
+    expect(parseSlashAction("/attachments image-id")).toEqual({kind:"action",action:{type:"session_attachments",id:"image-id"}});
     expect(getSlashCommandSuggestions("/perm").map(function commandName(command) { return command.name; })).toEqual(["/permissions"]);
     expect(getSlashCommandSuggestions("/cont").map(function commandName(command) { return command.name; })).toEqual(["/context"]);
     expect(getSlashCommandSuggestions("/queue ")).toEqual([]);

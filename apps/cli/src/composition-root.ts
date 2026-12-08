@@ -55,6 +55,7 @@ import {
   getNodeStatePaths,
   getNodeStateSchemaDiagnostic,
   initializeNodeStateRoot,
+  nodeSystemProxyFetch,
   LOCAL_HUMAN_PRINCIPAL_ID,
   resolveNodeSettingsPaths,
   resolveNodeStateRoot,
@@ -91,6 +92,8 @@ export interface CreateCliCompositionRootOptions {
   decoratePorts?: (ports: RuntimePorts) => RuntimePorts;
   /** 可信宿主在普通 Skills 发现完成后注入内置目录。 */
   decorateSkills?: (skills: AgentSkillsCapability | undefined) => AgentSkillsCapability | undefined;
+  /** 普通 Desktop 在相同宿主装配中注入自己的浏览器、预览和模型传输。 */
+  workHost?: Pick<CliCapabilityLoader, "loadBrowser" | "loadWorkPreview"> & { providerFetch?: typeof fetch };
   enableUserQuestions?: boolean;
   /** 已信任 settings Loader 的测试 seam；生产默认创建 Node Loader。 */
   settingsLoader?: NodeSettingsLoader;
@@ -229,9 +232,10 @@ function omitCliRagCapabilityLoader(loader: CapabilityLoader | CliCapabilityLoad
   return safeLoader;
 }
 
-/** 为任意 CLI Provider 工厂叠加宿主澄清指令，保留原采样和完成策略。 */
-function withCliTextClarificationBehavior(factory: ModelSamplerFactory, enableUserQuestions = false): ModelSamplerFactory {
+/** 叠加宿主的交互约定，保留原采样和完成策略。 */
+function withCliTextClarificationBehavior(factory: ModelSamplerFactory, enableUserQuestions = false, desktopWork = false): ModelSamplerFactory {
   return {
+    ...(factory.fetch ? { fetch: factory.fetch } : {}),
     create(input) {
       const sampler = factory.create(input);
       const profile = sampler.behaviorProfile;
@@ -239,7 +243,11 @@ function withCliTextClarificationBehavior(factory: ModelSamplerFactory, enableUs
         ...sampler,
         behaviorProfile: {
           id: `${profile?.id ?? "cli"}-text-clarification`,
-          instructions: [profile?.instructions, enableUserQuestions ? CLI_TOOL_CONSTRAINTS : CLI_TEXT_CLARIFICATION_INSTRUCTIONS + " " + CLI_TOOL_CONSTRAINTS].filter(Boolean).join("\n\n"),
+          instructions: [
+            profile?.instructions,
+            enableUserQuestions ? CLI_TOOL_CONSTRAINTS : CLI_TEXT_CLARIFICATION_INSTRUCTIONS + " " + CLI_TOOL_CONSTRAINTS,
+            desktopWork && "引用工作区文件时使用 Markdown 相对链接。引用具体章节或源码位置时先核对文件，再把 #L行号 或准确的 Markdown 标题锚点写进链接目标。示例：依据：[项目进展](notes.md#L42)。标点直接放在链接后。",
+          ].filter(Boolean).join("\n\n"),
           completionPolicy: profile?.completionPolicy,
         },
       };
@@ -297,10 +305,10 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
     if (!threadsProjectId || !activeWorkspaceRoot) return undefined;
     return {
       workspaceId: createNodeWorkspaceId(activeWorkspaceRoot),
-      executionHost: "cli-work-v1",
+      executionHost: options.workHost ? "desktop-work-v1" : "cli-work-v1",
       stateRootId: createNodeStateRootId(stateRoot),
       projectId: threadsProjectId,
-      allowedTools: CLI_THREAD_ALLOWED_TOOLS,
+      allowedTools: options.workHost ? [...CLI_THREAD_ALLOWED_TOOLS,"browser","open_preview","start_background_job","list_background_jobs","read_background_job","stop_background_job"] : CLI_THREAD_ALLOWED_TOOLS,
       modelCatalog: threadsModelCatalog,
       humanPrincipalId: LOCAL_HUMAN_PRINCIPAL_ID,
       handoff: createNodeThreadHandoffWriter({ workspaceRoot: activeWorkspaceRoot }),
@@ -321,6 +329,11 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
       };
     }
     if (settings.modelRef && settings.modelRef.provider !== "firstParty") return undefined;
+    return getFirstPartyProviderSettings(settings);
+  }
+
+  /** 提供 firstParty 连接，即使设置默认选择了另一条 route。 */
+  function getFirstPartyProviderSettings(settings: ResolvedAutopilotSettings) {
     return {
       apiProtocol: "anthropic-messages" as const,
       baseUrl: settings.firstParty.baseUrl,
@@ -452,7 +465,7 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
     const controller = new AbortController();
     const timeout = setTimeout(function abortConnectivityProbe() { controller.abort(); }, 5_000);
     try {
-      const response = await (options.connectivityFetch ?? globalThis.fetch)(
+      const response = await (options.connectivityFetch ?? nodeSystemProxyFetch)(
         selectedProvider.baseUrl ?? "https://api.anthropic.com",
         { method: "HEAD", redirect: "manual", signal: controller.signal },
       );
@@ -513,10 +526,11 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
       clearTimeout(timeout);
     }
   }
+  const { providerFetch, ...workHostCapabilities } = options.workHost ?? {};
   const defaultCapabilityLoader: CliCapabilityLoader = {
     ...nodeCapabilityLoader,
     loadProvider() {
-      return createDefaultModelSamplerFactory();
+      return createDefaultModelSamplerFactory({ fetch: providerFetch ?? nodeSystemProxyFetch });
     },
   };
   const baseCapabilityLoader = options.capabilityLoader ?? defaultCapabilityLoader;
@@ -532,10 +546,11 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
   const capabilityLoader: CapabilityLoader = {
     ...safeBaseCapabilityLoader,
     /** Trust后只加载Desktop授予的原生连接；独立CLI无环境凭据时不注册工具。 */
-    loadBrowser: safeBaseCapabilityLoader.loadBrowser ?? function loadBrowser() { return desktopBrowser ??= createDesktopBrowserCapability(desktopBrowserEnv); },
+    ...workHostCapabilities,
+    loadBrowser: options.workHost?.loadBrowser ?? safeBaseCapabilityLoader.loadBrowser ?? function loadBrowser() { return desktopBrowser ??= createDesktopBrowserCapability(desktopBrowserEnv); },
     ...(safeBaseCapabilityLoader.loadProvider ? {
       async loadProvider(workspaceRoot: string) {
-        return withCliTextClarificationBehavior(await safeBaseCapabilityLoader.loadProvider!(workspaceRoot), options.enableUserQuestions);
+        return withCliTextClarificationBehavior(await safeBaseCapabilityLoader.loadProvider!(workspaceRoot), options.enableUserQuestions, !!options.workHost);
       },
     } : {}),
     async loadSkills(workspaceRoot: string) {
@@ -575,10 +590,9 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
       getRuntimeDefaults() {
         if (!resolvedSettings) return {};
         const selectedProvider = getSelectedProviderSettings(resolvedSettings);
-        const visionRef = resolvedSettings.visionModelRef === false ? undefined : resolvedSettings.visionModelRef ?? resolvedSettings.modelRef;
-        const visionRoute = visionRef && resolvedSettings.providerRoutes[visionRef.provider];
         const threads = currentThreadsCapability();
         return {
+          availableWorkModels:getModelCapabilities(),
           ...(resolvedSettings.maxTurns !== undefined ? { maxSteps: resolvedSettings.maxTurns } : {}),
           ...(resolvedSettings.modelRef ? { modelRef: resolvedSettings.modelRef } : {}),
           ...(resolvedSettings.reasoningProfile ? { reasoningProfile: resolvedSettings.reasoningProfile } : {}),
@@ -591,10 +605,9 @@ export function createCliCompositionRoot(options: CreateCliCompositionRootOption
           ...(threads ? { threads } : {}),
           providerSettings: {
             ...(selectedProvider ? { primary: selectedProvider } : {}),
+            firstParty: getFirstPartyProviderSettings(resolvedSettings),
             routes: resolvedSettings.providerRoutes,
-            ...(visionRef ? { visionModelRef: visionRef, vision: visionRoute
-              ? { apiProtocol: visionRoute.apiProtocol, baseUrl: visionRoute.baseUrl, credentialRef: visionRoute.credentialRef }
-              : selectedProvider } : {}),
+            ...(resolvedSettings.visionModelRef === false ? {} : { visionModelRef: resolvedSettings.visionModelRef ?? "primary" }),
           },
         };
       },

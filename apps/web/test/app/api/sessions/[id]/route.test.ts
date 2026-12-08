@@ -19,6 +19,8 @@ vi.mock("@/lib/workspace-host/work-session-error", function mockWorkSessionError
 
 vi.mock("@/lib/session-store", function mockSessionStore() {
   return {
+    toSessionMeta: mocks.getSessionMeta,
+    toSessionMessages: mocks.getSessionMessages,
     getSessionMeta: mocks.getSessionMeta,
     getSessionMessages: mocks.getSessionMessages,
     deleteSession: vi.fn(),
@@ -81,9 +83,12 @@ const turnUsageFixture = {
 };
 
 /** 构造带 getContextUsage / getTurnUsageSummary 查询的最小 Runtime mock。 */
-function createRuntime(getContextUsage: () => Promise<unknown>, getTurnUsageSummary: () => Promise<unknown> = vi.fn().mockResolvedValue(null) as () => Promise<unknown>) {
+function createRuntime(getContextUsage: (input:{sessionId:string}) => Promise<unknown>, getTurnUsageSummary: (input:{sessionId:string}) => Promise<unknown> = vi.fn().mockResolvedValue(null) as () => Promise<unknown>) {
   return {
+    sessions:{get:vi.fn().mockResolvedValue({id:"session-1"})},
     turns: {
+      getExecutionState:vi.fn().mockResolvedValue(null),
+      async getUsageSnapshot(input: {sessionId:string}){return {contextUsage:await getContextUsage(input),turnUsage:await getTurnUsageSummary(input)};},
       getState: vi.fn().mockResolvedValue({ checkpoint: { turnId: "turn-1", status: "completed", consumedInputIds: [] }, events: [], readOnlyReason: undefined }),
       getRecoverableState: vi.fn().mockResolvedValue(null),
       getContextUsage,
@@ -101,7 +106,7 @@ describe("GET /api/sessions/:id contextUsage", function sessionDetailContextUsag
     runtime.turns.getRecoverableState.mockResolvedValue({ turnId: "turn-1", status: "awaiting_approval", recoverable: true });
     mocks.getSharedWebRuntime.mockResolvedValue(runtime);
     const segments = [{ type: "message", id: "real-one", role: "assistant", turnId: "turn-1", content: "前段", createdAt: 1 }, { type: "message", id: "real-two", role: "assistant", turnId: "turn-1", content: "后段", createdAt: 2 }];
-    mocks.getSessionMessages.mockResolvedValue(cached ? segments : []);
+    mocks.getSessionMessages.mockReturnValue(cached ? segments : []);
     const payload = await (await GET(new Request("http://localhost/api/sessions/session-1"), { params: Promise.resolve({ id: "session-1" }) })).json();
     expect(payload.messages).toHaveLength(cached ? 2 : 1);
     if (cached) expect(payload.messages).toEqual(segments);
@@ -114,8 +119,8 @@ describe("GET /api/sessions/:id contextUsage", function sessionDetailContextUsag
 
   beforeEach(function resetSessionDetailMocks() {
     vi.clearAllMocks();
-    mocks.getSessionMeta.mockResolvedValue({ id: "session-1", title: "T", createdAt: 1, updatedAt: 1 });
-    mocks.getSessionMessages.mockResolvedValue([]);
+    mocks.getSessionMeta.mockReturnValue({ id: "session-1", title: "T", createdAt: 1, updatedAt: 1 });
+    mocks.getSessionMessages.mockReturnValue([]);
   });
 
   it("响应携带 Core 最新安全 Context Usage 快照", async function returnsLatestSafeSnapshot() {

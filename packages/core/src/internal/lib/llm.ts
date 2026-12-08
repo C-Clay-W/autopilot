@@ -96,6 +96,8 @@ export class AgentSampleError extends Error {
     public readonly providerFailureDetail?: string,
     /** 供应商 Retry-After 折算的毫秒提示；仅参与 Kernel 退避等待，不进入公开事件。 */
     public readonly retryAfterMs?: number,
+    /** 摘要请求已明确超出的 token 数，只传数值。 */
+    public readonly contextOverflowTokens?: number,
   ) {
     super(message);
     this.name = "AgentSampleError";

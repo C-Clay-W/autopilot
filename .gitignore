@@ -38,6 +38,7 @@ runs/
 *.log
 *.pid
 *.tgz
+!/apps/desktop/resources/bundled-work.tgz
 *.zip
 *.bak
 *.tmp

@@ -1,0 +1,61 @@
+/* Work 安装区域按用户确认的 Orca Ghostty/Tango 配色展示，主终端 token 不变。 */
+.work-install-expander {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: 0;
+  transition: grid-template-rows 700ms cubic-bezier(0.32, 0.72, 0, 1), opacity 700ms cubic-bezier(0.32, 0.72, 0, 1), margin-top 700ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.work-install-expander[data-expanded="true"] { grid-template-rows: 1fr; opacity: 1; margin-top: 8px; }
+.work-install-terminal {
+  --work-install-background: #282C34;
+  --work-install-foreground: #FFFFFF;
+  --work-install-cursor: #FFFFFF;
+  --work-install-cursorAccent: #282C34;
+  --work-install-selectionBackground: #5A7898;
+  --work-install-selectionForeground: #FFFFFF;
+  --work-install-black: #1D1F21;
+  --work-install-red: #E07878;
+  --work-install-green: #B5BD68;
+  --work-install-yellow: #F0C674;
+  --work-install-blue: #81A2BE;
+  --work-install-magenta: #B294BB;
+  --work-install-cyan: #8ABEB7;
+  --work-install-white: #C5C8C6;
+  --work-install-brightBlack: #969696;
+  --work-install-brightRed: #F08085;
+  --work-install-brightGreen: #B9CA4A;
+  --work-install-brightYellow: #E7C547;
+  --work-install-brightBlue: #7AA6DA;
+  --work-install-brightMagenta: #C397D8;
+  --work-install-brightCyan: #70C0B1;
+  --work-install-brightWhite: #EAEAEA;
+  background: var(--work-install-background);
+}
+:root[data-theme="light"] .work-install-terminal {
+  --work-install-background: #FFFFFF;
+  --work-install-foreground: #2E3434;
+  --work-install-cursor: #2E3434;
+  --work-install-cursorAccent: #FFFFFF;
+  --work-install-selectionBackground: #ACCEF7;
+  --work-install-selectionForeground: #2E3434;
+  --work-install-black: #2E3436;
+  --work-install-red: #CC0000;
+  --work-install-green: #3E7D04;
+  --work-install-yellow: #887000;
+  --work-install-blue: #3465A4;
+  --work-install-magenta: #75507B;
+  --work-install-cyan: #05727E;
+  --work-install-white: #6A6A6A;
+  --work-install-brightBlack: #555753;
+  --work-install-brightRed: #D51F1F;
+  --work-install-brightGreen: #1B7A1B;
+  --work-install-brightYellow: #6D5A00;
+  --work-install-brightBlue: #204A87;
+  --work-install-brightMagenta: #965CA0;
+  --work-install-brightCyan: #034B50;
+  --work-install-brightWhite: #3D3D3D;
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-install-expander { transition: none; grid-template-rows: 1fr; opacity: 1; margin-top: 8px; }
+}

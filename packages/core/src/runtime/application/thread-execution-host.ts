@@ -1,13 +1,33 @@
 /** 协作执行档位解析与旧记录补齐；只采用持久执行证据并经组 CAS 写入。 */
+import { createHash } from "node:crypto";
 import type { RuntimePorts } from "../ports";
+import type { Session } from "../domain";
 import type { ThreadControl } from "../domain/thread-collaboration";
 import { AgentRuntimeError } from "../protocol/error-code";
+import type { ThreadsCapability } from "../protocol/threads-capability";
+
+/** Web 协作子会话只从创建它的组取得冻结 Job 工具范围，停用及重启不扩权。 */
+export async function readWebChildToolScope(ports: RuntimePorts, session: Session, threads?: ThreadsCapability): Promise<readonly string[] | undefined> {
+  if (threads?.executionHost !== "web-work-v1" || !session.collaborationCreationId) return undefined;
+  for (const groupId of await ports.threadStore.listGroups()) {
+    const control = await ports.threadStore.readControl(groupId);
+    if (control?.group.workspaceId !== threads.workspaceId || control.group.projectId !== session.projectId) continue;
+    if (!control.members.some(function child(member) { return member.threadId === session.id && member.parentThreadId !== null; })) continue;
+    if (!control.creates.some(function created(intent) {
+      return intent.threadId === session.id && intent.status === "created"
+        && createHash("sha256").update(JSON.stringify([groupId, intent.actorKey, intent.requestId])).digest("hex") === session.collaborationCreationId;
+    })) continue;
+    return control.group.allowedTools.filter(function available(name) { return threads.allowedTools.includes(name); });
+  }
+  return [];
+}
 
 /** 原 Turn 与冻结工具目录共同证明 Web 能力；工具缺省不反推 CLI。 */
 export async function readFrozenThreadExecutionHost(ports: RuntimePorts, threadId: string): Promise<string | undefined> {
   const checkpoint = await ports.checkpointStore.getLatest(threadId);
   if (!checkpoint) return undefined;
   const turn = await ports.turnStore.get(checkpoint.turnId);
+  if (turn?.sessionId === threadId && turn.frozenRunConfig.browserEnabled && turn.frozenRunConfig.workPreviewEnabled) return "desktop-work-v1";
   if (turn?.sessionId === threadId && (turn.frozenRunConfig.workPreviewEnabled || checkpoint.samplingTools?.some(function question(tool) { return tool.function.name === "ask_user_question"; }))) return "web-work-v1";
   return undefined;
 }

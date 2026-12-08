@@ -1,6 +1,8 @@
 /**
  * Web 会话展示投影：所有数据均读写 Core Runtime Session，不再维护 .local/sessions JSONL。
  */
+import { workModelMenu,workModelEffort } from "./settings/work-model-menu";
+import { createNodeSettingsLoader,createNodeUserSettingsService } from "@autopilot-agent/adapters";
 import crypto from "node:crypto";
 import type { WebTurnFailure } from "./runtime-host/web-turn-failure";
 import type { AgentRuntime, Session as CoreSession, ToolPermissionMode } from "@autopilot-agent/core";
@@ -46,6 +48,16 @@ export interface SessionKnowledgeIngestItem {
 }
 
 export interface SessionMessage {
+  artifacts?:string[];
+  fileMentions?:{path:string;start:number}[];
+  selectedSkills?: import("./composition-root").WebSelectedSkillInput[];
+  skillRefs?:string[];
+  skillMentions?:{skillRef:string;start:number;label:string}[];
+  editableAfterStop?:boolean;
+  editableMessageId?:string;
+  modelChange?:string;
+  forkTurnId?:string;
+  inherited?:boolean;
   type: "message";
   id: string;
   role: "user" | "assistant" | "tool";
@@ -112,20 +124,43 @@ export function toSessionMeta(session: CoreSession): SessionMeta {
 
 /** 从 Core Session 读取 Web 展示消息；不再访问 Web 本地 JSONL。 */
 export function toSessionMessages(session: CoreSession): SessionMessage[] {
-  return (session.presentation?.messages ?? []).map((message) => ({ type: "message", ...message }));
+  return (session.presentation?.messages ?? []).map(function project(message){
+    const refs=message.skillRefs??message.skillMentions?.map(function name(m){return m.skillRef;});
+    const selectedSkills=refs?.map(function association(skillRef){
+      const mention=message.skillMentions?.find(function same(m){return m.skillRef===skillRef;});
+      return mention?{skillRef,mention:{start:mention.start,label:mention.label}}:{skillRef};
+    });
+    return {type:"message",...message,...(selectedSkills?{selectedSkills}:{})};
+  });
 }
 
 /** 读取并断言 Core Session 存在。 */
-async function requireSession(runtime: AgentRuntime, sessionId: string): Promise<CoreSession> {
-  return runtime.sessions.get(sessionId);
+export async function requireSession(runtime: AgentRuntime, sessionId: string): Promise<CoreSession> {
+  const session = await runtime.sessions.get(sessionId);
+  if (!session) throw Object.assign(new Error("会话不存在"), { code: "SESSION_NOT_FOUND" });
+  return session;
 }
 
 /** 创建 Core Session，并初始化可重建的空展示投影。 */
 export async function createSession(runtime: AgentRuntime, input: { id?: string; title?: string; projectId?: string } = {}): Promise<SessionMeta> {
+  const defaults=await createNodeUserSettingsService().readSessionDefaults();
+  if(input.projectId && defaults.modelRef){
+    const project=await runtime.projects.get(input.projectId);
+    if(project?.workspaceRoot){
+      const settings=createNodeSettingsLoader().load(project.workspaceRoot).settings;
+      const fallback=project.defaultRunConfig?.reasoningProfile ?? settings.reasoningProfile;
+      const model=workModelMenu(settings,fallback).find(function selected(m){return m.provider===defaults.modelRef?.provider && m.modelId===defaults.modelRef.modelId;});
+      if(model && !model.disabled){
+        const effort=workModelEffort(model,defaults.reasoningProfile?.effort ?? fallback?.effort);
+        defaults.reasoningProfile=effort ? {...defaults.reasoningProfile,effort} : undefined;
+      }
+    }
+  }
   const session = await runtime.sessions.create({
     id: input.id,
     title: input.title,
     projectId: input.projectId,
+    defaultRunConfig:defaults,
   });
   session.presentation = { messages: [] };
   await runtime.sessions.save(session);

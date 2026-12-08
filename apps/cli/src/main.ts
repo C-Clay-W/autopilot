@@ -11,6 +11,7 @@ import { createDesktopStatus } from "./desktop-status.js";
 import { executeBrowserCommand, getBrowserErrorCode } from "./browser-client.js";
 import { startCliStartupLogo } from "./tui/brand/startup.js";
 import { WEB_SEARCH_DATA_FLOW_NOTICE } from "@autopilot-agent/presentation";
+import { createNodeUserSettingsService } from "@autopilot-agent/adapters";
 import path from "node:path";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -32,7 +33,7 @@ import { parseArgv, parseSlashAction, renderHelp } from "./parser.js";
 import { createPlainRenderer } from "./renderer.js";
 import { CliThreadInputError, executeThreadCommand } from "./thread-commands.js";
 import type { CliThreadHost } from "./thread-host.js";
-import { runCliTui, runCliTrustDialog } from "./tui.js";
+import { formatCliTuiRecap, runCliTui, runCliTrustDialog } from "./tui.js";
 import type { CliAction, CliCommand, CliExitCode, CliOutputFormat, CliParseResult, CliThreadCommand } from "./types.js";
 
 /** CLI 主入口使用的最小输出/输入流接口。 */
@@ -216,7 +217,7 @@ export async function ensureChatSession(runtime: AgentRuntime, project: Project,
   if (permission !== undefined && !["ask", "auto_approve", "full_access"].includes(permission)) throw new AgentRuntimeError("INVALID_INPUT", "Desktop 启动权限无效");
   return runtime.sessions.create({
     projectId: project.id,
-    ...(permission ? { defaultRunConfig: { permissionMode: permission as "ask" | "auto_approve" | "full_access" } } : {}),
+    defaultRunConfig: { ...await createNodeUserSettingsService().readSessionDefaults(), ...(permission ? {permissionMode:permission as "ask" | "auto_approve" | "full_access"} : {}) },
     // 统一由Controller在首个有效交互时建立短标题，成功回答后沿Web范式更新。
     title: undefined,
   });
@@ -272,6 +273,7 @@ async function runInputLoop(
   streams: CliMainStreams,
   signalSource: CliSignalSource,
   showPrompt = format !== "jsonl",
+  openController?: (sessionId:string)=>Promise<CliController>,
 ): Promise<CliExitCode> {
   const input = streams.stdin ?? process.stdin;
   const inputInterface = readline.createInterface({ input, crlfDelay: Infinity });
@@ -303,8 +305,17 @@ async function runInputLoop(
         if (showPrompt) streams.stdout.write("> ");
         continue;
       }
-      const result = await controller.dispatch(parsed.action);
+      let result:CliControllerResult;
+      try{result=await controller.dispatch(parsed.action);}
+      catch(error){
+        if((error as {code?:string}).code!=="MODEL_NOT_FOUND" && (error as {code?:string}).code!=="MODEL_NOT_SUPPORTED")throw error;
+        streams.stderr.write("模型不可用，请用 /model 重新选择后发送。\n");
+        lastExitCode=2;
+        if(showPrompt)streams.stdout.write("> ");
+        continue;
+      }
       writeControllerResult(result, streams);
+      if(result.forkReceipt && openController)controller=await openController(result.forkReceipt.sessionId);
       lastExitCode = result.exitCode;
       if (result.kind === "exit") break;
       if (showPrompt) streams.stdout.write("> ");
@@ -523,6 +534,7 @@ async function executeInvocation(
   }
   let threadHost: CliThreadHost | undefined;
   let sessionManager: CliSessionManager | undefined;
+  let finalRecap:{recap:import("./tui.js").CliTuiRecap;turnId?:string}|undefined;
   try {
 
   if (command.type === "thread") {
@@ -625,21 +637,26 @@ async function executeInvocation(
   const renderer = command.output === "interactive" && hasTty
     ? { format: "text" as const, render: function renderTuiEvent(): string { return ""; } }
     : createPlainRenderer(command.output === "jsonl" ? "jsonl" : "text");
-  const controller = createCliController({
+  const { saveSessionSelection }=createNodeUserSettingsService();
+  let plainSessionId=session.id;
+  /** 每个独立会话持有自己的 Controller、审批身份和输入。 */
+  function openController(sessionId:string){return createCliController({
+    saveSessionSelection,
     runtime,
     renderer,
-    sessionId: session.id,
+    sessionId,
     workspaceRoot: trust.workspaceRoot,
     getRuntimeStatusDefaults: root.getRuntimeStatusDefaults,
     listSkills: root.listSkills,
     resolveSkill: root.resolveSkill,
     registerExecution: function registerExecution(input) { desktopStatus?.track(input.threadId); return threadHost!.registerExecution(input); },
-  });
+  });}
+  const controller=openController(session.id);
   const statusWorkspace = root.getDesktopStatusWorkspace?.();
   if (statusWorkspace) desktopStatus?.bind({
     workspace: statusWorkspace,
-    selected: function selected() { return sessionManager?.selected().sessionId ?? session.id; },
-    entries: function entries() { return sessionManager?.entries() ?? [{ sessionId: session.id, opened: true }]; },
+    selected: function selected() { return sessionManager?.selected().sessionId ?? plainSessionId; },
+    entries: function entries() { return sessionManager?.entries() ?? [{ sessionId: plainSessionId, opened: true }]; },
     executions: function executions() { return threadHost?.listExecutions() ?? []; },
     read: function read(sessionId, signal) {
       const entry = sessionManager?.entries().find(function target(item) { return item.sessionId === sessionId; });
@@ -666,7 +683,7 @@ async function executeInvocation(
         : undefined;
     sessionManager = createCliSessionManager({
       runtime, projectId: project.id, initialSession: session, initialController: controller,
-      createController: function createForSession(sessionId) { return createCliController({ runtime, renderer, sessionId, workspaceRoot: trust.workspaceRoot, getRuntimeStatusDefaults: root.getRuntimeStatusDefaults, listSkills: root.listSkills, resolveSkill: root.resolveSkill, registerExecution: function registerExecution(input) { desktopStatus?.track(input.threadId); return threadHost!.registerExecution(input); } }); },
+      createController: function createForSession(sessionId) { return createCliController({ saveSessionSelection, runtime, renderer, sessionId, workspaceRoot: trust.workspaceRoot, getRuntimeStatusDefaults: root.getRuntimeStatusDefaults, listSkills: root.listSkills, resolveSkill: root.resolveSkill, registerExecution: function registerExecution(input) { desktopStatus?.track(input.threadId); return threadHost!.registerExecution(input); } }); },
       /** 通过既有人类只读目录查询创建/关联事实，分页不启动任何目标。 */
       readRelations: async function readRelations(sessionId, signal) {
         signal?.throwIfAborted();
@@ -699,6 +716,7 @@ async function executeInvocation(
     sessionManager.start();
     const tuiResult = await runCliTui({
       sessionManager,
+      deferRecap:function defer(recap,turnId){finalRecap={recap,turnId};},
       controller,
       sessionId: session.id,
       workspaceRoot: trust.workspaceRoot,
@@ -718,6 +736,25 @@ async function executeInvocation(
 
   streams.stderr.write(`${WEB_SEARCH_DATA_FLOW_NOTICE}\n`);
   const effectiveOutput: CliOutputFormat = command.output === "interactive" ? "text" : command.output;
+  /** 只向终端回放公开投影，切换目标后才能接受下一行。 */
+  async function displayForkHistory(sessionId:string){
+    let cursor:number|undefined;
+    do{
+      const page=await runtime.sessions.readForkHistory({sessionId,cursor,limit:100});
+      for(const row of page.items){
+        const text=effectiveOutput==="jsonl"?JSON.stringify({type:"fork_history",sessionId,message:row}):row.role+" > "+row.content.replace(/[\x00-\x08\x0b-\x1f\x7f]/gu," ");
+        streams.stdout.write(text+"\n");
+      }
+      cursor=page.nextCursor;
+    }while(cursor!==undefined);
+  }
+  async function openPlainFork(sessionId:string){
+    const next=openController(sessionId);
+    plainSessionId=sessionId;
+    await displayForkHistory(sessionId);
+    return next;
+  }
+  if(session.forkSource)await displayForkHistory(session.id);
   const showPlainPrompt = command.output !== "interactive" && effectiveOutput !== "jsonl";
 
   if (command.type === "chat" && command.prompt) {
@@ -726,25 +763,37 @@ async function executeInvocation(
     }, signalSource);
     writeControllerResult(executed.result, streams);
     if (executed.result.projection.status === "waiting_approval" && effectiveOutput !== "jsonl") {
-      return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt);
+      return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt, openPlainFork);
     }
     return executed.exitCode;
   }
 
-  if (command.type === "chat") return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt);
+  if (command.type === "chat") return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt, openPlainFork);
 
   const resumed = await runWithSignals(controller, function resumeTurn() {
     return controller.resume();
   }, signalSource);
   writeControllerResult(resumed.result, streams);
   if (resumed.result.projection.status === "waiting_approval" && effectiveOutput !== "jsonl") {
-    return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt);
+    return runInputLoop(controller, effectiveOutput, streams, signalSource, showPlainPrompt, openPlainFork);
   }
   return resumed.exitCode;
   } finally {
     startup?.dispose();
     const sessionsStopped = await sessionManager?.stop();
     const stopReport = await threadHost?.stop();
+    if(finalRecap){
+      const {recap,turnId}=finalRecap;
+      const view=turnId?await runtime.turns.getExecutionState({sessionId:recap.sessionId,turnId}).catch(function unavailable(){return null;}):null;
+      if(view?.turnId===turnId && view && view.execution!=="unconfirmed" && (view.result || view.waiting==="approval" || view.waiting==="user_input")){
+        streams.stdout.write(formatCliTuiRecap({...recap,finalStatus:view.result ?? (view.waiting==="approval"?"waiting_approval":"waiting_user_input")}));
+      }else if(!turnId && recap.finalStatus==="idle")streams.stdout.write(formatCliTuiRecap(recap));
+      else streams.stdout.write("原会话 "+recap.sessionId+" · 停止结果待确认\n");
+    }
+    if(sessionsStopped && finalRecap){
+      const waiting=sessionsStopped.waiting.filter(function other(id){return id!==finalRecap!.recap.sessionId;}).length;
+      streams.stderr.write("其他会话等待审批或输入="+waiting+"\n");
+    }
     if (sessionsStopped) streams.stderr.write(`宿主退出：确认停止=${sessionsStopped.stopped.length} 等待审批或输入=${sessionsStopped.waiting.length} 可恢复=${sessionsStopped.recoverable.length} 未确认=${sessionsStopped.unconfirmed.length}\n`);
     // 停机报告只陈述事实：取消与未确认项必须显式可见，不能写成目标已完成。
     if (stopReport) {

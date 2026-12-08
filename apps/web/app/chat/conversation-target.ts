@@ -35,3 +35,9 @@ export function sessionApiUrl(scope: string, sessionId?: string, suffix = ""): s
 export function toggleChatRetrieval(current: ChatRetrievalMode, clicked: "web" | "rag"): ChatRetrievalMode {
   return current === clicked ? "none" : clicked;
 }
+
+/** Work 在原工作台切换设置视图，Chat 保留独立设置路由。 */
+export function settingsUrl(scope:string,sessionId:string,retrieval?:ChatRetrievalMode,draft?:string){
+  const origin=conversationUrl(scope,sessionId,retrieval,draft);
+  return scope===CHAT_SCOPE?"/settings?returnTo="+encodeURIComponent(origin):origin+"&view=settings";
+}

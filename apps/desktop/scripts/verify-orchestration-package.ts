@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ManagedRuntimeHost } from "../src/managed-runtime-host";
-import type { ManagedRuntimeReceipt } from "../src/managed-runtime-service";
-import { ORCHESTRATION_SKILL_HASH, ORCHESTRATION_SKILL_ID, ORCHESTRATION_SKILL_VERSION } from "../src/orchestration-skill";
+import { ManagedRuntimeHost } from "../src/main/orchestration/managed-runtime-host";
+import type { ManagedRuntimeReceipt } from "../src/shared/node/managed-runtime-service";
+import { ORCHESTRATION_SKILL_HASH, ORCHESTRATION_SKILL_ID, ORCHESTRATION_SKILL_VERSION } from "../src/shared/orchestration/orchestration-skill";
 
 /** 启动真实 Worker，并通过原生 CLI 选 Skill 及准备 prompt，保持零 start 请求。 */
 async function verify(appDirectory: string): Promise<void> {

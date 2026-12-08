@@ -33,7 +33,7 @@ function createContext(web: WebCapability, modelSampler: ModelSampler, maxTotalT
     projectId: "fixture-project",
     runtime,
     turnHost,
-    compositionRoot: { bootstrap: async function createFreshRuntime() { return bootstrap(); } } as WebCompositionRoot,
+    compositionRoot: {getRuntimePorts:function getPorts(){return ports;}, bootstrap: async function createFreshRuntime() { return bootstrap(); } } as WebCompositionRoot,
   };
   return { ports, runtime, context, turnHost };
 }
@@ -41,7 +41,7 @@ function createContext(web: WebCapability, modelSampler: ModelSampler, maxTotalT
 /** 只发送浏览器允许的请求 DTO，原始工具 URL 不经过审批/恢复请求体。 */
 function request(body: Record<string, unknown>): Request {
   return new Request("http://localhost/api/sessions/fixture", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json",origin:"http://localhost" }, body: JSON.stringify(body),
   });
 }
 
@@ -81,7 +81,7 @@ describe("Web Runtime continuity", function runtimeContinuitySuite() {
     expect(await turnHost.waitSettled(receipt.turnId, 10_000)).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0]?.[0].url).toBe(url);
-    const resumedEvents = await collect(runtime.turns.getState({ sessionId: session.id, turnId: receipt.turnId }).then(function events(state) { return state.events; }));
+    const resumedEvents = (await runtime.turns.getState({sessionId:session.id,turnId:receipt.turnId})).events.map(function event(row){return row.event;});
     expect(resumedEvents.some(function terminal(event) { return event.type === "turn_completed"; })).toBe(true);
     expect(JSON.stringify(resumedEvents)).not.toContain("WEB_INPUT_UNAVAILABLE");
     expect(JSON.stringify(resumedEvents)).not.toContain("PRIVATE_URL");
@@ -141,11 +141,11 @@ describe("Web Runtime continuity", function runtimeContinuitySuite() {
       /** 只申请一个公开搜索，测试不连接任何 Provider。 */
       async sample() { return { content: "", reasoningSummary: "", toolCalls: [{ id: "search-1", name: "web_search", input: { query: "public" } }] }; },
     });
-    const session = await runtime.sessions.create({ id: "cancel-session", title: "取消" });
+    const session = await runtime.sessions.create({ id: "cancel-session", title: "取消",defaultRunConfig:{permissionMode:"auto_approve"} });
     const input = { sessionId: session.id, turnId: "cancel-turn" };
     const running = collect(runtime.turns.start({ ...input, content: "公开搜索" }));
     try {
-      await searchStarted;
+      await Promise.race([searchStarted,running.then(function ended(events){throw new Error("搜索开始前执行已结束："+events.map(function type(e){return e.type;}).join(","));})]);
       const response = await runWithWorkspaceRequestContext(context, () => cancel(request({ turnId: input.turnId }), { params: Promise.resolve({ id: session.id }) }));
       expect(response.status).toBe(200);
       await running;

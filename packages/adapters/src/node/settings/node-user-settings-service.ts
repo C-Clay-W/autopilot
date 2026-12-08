@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { isExternalPermissionDiagnostic, normalizeProviderBaseUrl, resolveAutopilotSettings, resolveRouteModelCapability, type ApiProtocol, type ProviderRouteProfile, type ReasoningEffort, type SettingsDiagnostic } from "@autopilot-agent/core";
+import { isExternalPermissionDiagnostic, normalizeProviderBaseUrl, resolveAutopilotSettings, resolveRouteModelCapability, type ModelRef, type SessionRunConfig, type ToolPermissionMode, type ApiProtocol, type ProviderRouteProfile, type ReasoningEffort, type SettingsDiagnostic } from "@autopilot-agent/core";
 import { atomicReplace, withFileLock } from "../file-utils";
 import { ensureUserConfigDirectory } from "./user-config-directory";
 import { resolveNodeUserSettingsPath } from "./node-settings-loader";
@@ -375,7 +375,7 @@ function applyMainCategory(raw: Record<string, unknown>, input: MainSettingsCate
 }
 
 /** 校验并合并独立 Search；仅 DeepSeek 官方主连接可直接引用主凭据。 */
-function applyWebSearch(raw: Record<string, unknown>, input: WebSearchSettingsCategoryInput, env: NodeJS.ProcessEnv): void {
+function applyWebSearch(raw: Record<string, unknown>, input: WebSearchSettingsCategoryInput, env: NodeJS.ProcessEnv, keyBinding: "route" | "search-provider"): void {
   if (typeof input.enabled !== "boolean" || typeof input.useMainKey !== "boolean") throw new NodeUserSettingsError("SETTINGS_INPUT_INVALID");
   if (!input.enabled) {
     raw.webSearch = false;
@@ -397,7 +397,8 @@ function applyWebSearch(raw: Record<string, unknown>, input: WebSearchSettingsCa
       provider: "deepseek",
       baseUrl: "https://api.deepseek.com/anthropic",
       model: "deepseek-flash",
-      credentialRef: mainRef,
+      // 搜索按厂商装配适配器，主连接的路由 ID 可以是任意名称。
+      credentialRef: keyBinding === "search-provider" ? { provider: "deepseek", key: mainRef.key } : mainRef,
     };
     return;
   }
@@ -449,8 +450,8 @@ export function createNodeUserSettingsService(options: { homeDirectory?: string;
   const env = options.env ?? process.env;
 
   /** 在跨进程锁内执行一次修订校验、分类合并、Core 校验和原子替换。 */
-  async function save(update: (raw: Record<string, unknown>) => void, revision?: string): Promise<UserSettingsWriteResult> {
-    return withFileLock(settingsPath, function writeSettings() {
+  async function save(update: (raw: Record<string, unknown>) => void, revision?: string, applySession?:()=>Promise<unknown>): Promise<UserSettingsWriteResult> {
+    return withFileLock(settingsPath, async function writeSettings() {
       ensureUserConfigDirectory({ ...(homeDirectory ? { homeDirectory } : {}) });
       const current = readUserSettings(settingsPath);
       assertRevision(current.original, revision);
@@ -460,11 +461,40 @@ export function createNodeUserSettingsService(options: { homeDirectory?: string;
       if (blocking.length > 0) throw new NodeUserSettingsError("SETTINGS_INPUT_INVALID", safeDiagnostic(blocking[0]!));
       const content = `${JSON.stringify(current.raw, null, 2)}\n`;
       atomicReplace(settingsPath, content);
+      // 会话写入失败时仍持有同一文件锁，恢复确认前的准确内容。
+      if(applySession){
+        try{await applySession();}
+        catch(error){if(current.original)atomicReplace(settingsPath,current.original);else fs.unlinkSync(settingsPath);throw error;}
+      }
       return { revision: revisionOf(content), configured: true };
     });
   }
 
   return {
+    /** 每次创建普通会话时读取最新用户选择，缺省项交给原有 Project/Runtime 规则。 */
+    async readSessionDefaults(): Promise<SessionRunConfig> {
+      if(!fs.existsSync(settingsPath))return {};
+      // 与确认选择共用文件锁，读取者只看到完成提交或完成回滚的字段。
+      const raw=await withFileLock(settingsPath,function readCommitted(){return readUserSettings(settingsPath).raw;});
+      const model=raw.sessionModel;
+      const provider=isRecord(model)?parseSettingString(model.provider):undefined;
+      const modelId=isRecord(model)?parseSettingString(model.modelId):undefined;
+      const effort=raw.sessionReasoningEffort;
+      const mode=raw.sessionPermissionMode;
+      return {
+        ...(provider && modelId?{modelRef:{provider,modelId}}:{}),
+        ...(effort==="none" || effort==="low" || effort==="medium" || effort==="high" || effort==="xhigh" || effort==="max"?{reasoningProfile:{effort}}:{}),
+        ...(mode==="ask" || mode==="auto_approve" || mode==="full_access"?{permissionMode:mode}:{}),
+      };
+    },
+    /** 确认选择后只合并该字段，在原跨进程锁内重新读取文件并原子替换。 */
+    saveSessionSelection(choice:{modelRef:ModelRef}|{effort:ReasoningEffort}|{permissionMode:ToolPermissionMode}, applySession?:()=>Promise<unknown>) {
+      return save(function mergeChoice(raw){
+        if("modelRef" in choice)raw.sessionModel={provider:choice.modelRef.provider,modelId:choice.modelRef.modelId};
+        else if("effort" in choice)raw.sessionReasoningEffort=choice.effort;
+        else raw.sessionPermissionMode=choice.permissionMode;
+      },undefined,applySession);
+    },
     /** 预览草稿模型在当前 route 覆盖下的能力，不读取或返回 API Key。 */
     getMainModelCapabilities(input: MainModelCapabilitiesInput): MainModelCapabilities {
       const normalized = normalizeMainInput(input);
@@ -562,11 +592,11 @@ export function createNodeUserSettingsService(options: { homeDirectory?: string;
       return save(function updateMain(raw) { applyMainCategory(raw, input, env); }, revision);
     },
     /** 原子保存设置中心的主模型分类，包含已经独立化的 Search 连接。 */
-    saveMainCategory(input: MainSettingsCategoryUpdate, revision?: string): Promise<UserSettingsWriteResult> {
+    saveMainCategory(input: MainSettingsCategoryUpdate, revision?: string, keyBinding: "route" | "search-provider" = "route"): Promise<UserSettingsWriteResult> {
       if (!isRecord(input) || !isRecord(input.main) || !isRecord(input.search) || Object.keys(input).some(function unknown(key) { return key !== "main" && key !== "search"; })) return Promise.reject(new NodeUserSettingsError("SETTINGS_INPUT_INVALID"));
       return save(function updateMainAndSearch(raw) {
         applyMainCategory(raw, input.main, env);
-        applyWebSearch(raw, input.search, env);
+        applyWebSearch(raw, input.search, env, keyBinding);
       }, revision);
     },
     /** 增量保存 RAG 分类；未提交角色保持不变。 */

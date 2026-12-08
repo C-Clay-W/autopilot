@@ -3,6 +3,7 @@
 
 import { useRef, useState, useEffect, useCallback, useSyncExternalStore } from "react";
 import { resolvePresentationApproval, type ApprovalItem, type UserQuestionItem } from "@autopilot-agent/presentation";import { sessionApiUrl } from "../conversation-target";
+import { getTurnPresentationMessageIds } from "../chat-message-state";
 import { useSessionTaskContext } from "../session-task-context";
 import { createWorkspaceSessionKey } from "../session-task-store";
 import { isTransportFailure } from "../chat-page-helpers";
@@ -31,6 +32,7 @@ interface UseTurnRecoveryActionsOptions {
   setPendingInputs: React.Dispatch<React.SetStateAction<PendingAgentInput[]>>;
   setResumePendingSessionId: (sessionId: string | null) => void;
   loadHistory: (sid: string, prefetchedData?: import("../chat-page-types").SessionHistoryPayload, observation?: boolean, signal?: AbortSignal) => Promise<boolean>;
+  readTurnCursor?: (sid: string, turnId: string) => number;
   consumeAgentStream: (response: Response, messageId: string, sid: string) => Promise<import("../session-task-controller").SessionTaskStreamOutcome>;
   getSessionController: (sid: string) => import("../session-task-controller").SessionTaskController;
   setTransportState: (transport: import("@autopilot-agent/presentation").TransportState) => void;
@@ -142,7 +144,7 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
       return;
     }
     // 停止开启新的执行代次：被中止请求的 finally 不得再清理停止后建立的状态（H2）。
-    executionEpochRef.current += 1;
+    const cancelEpoch=++executionEpochRef.current;
     cancelRequestedRef.current = true;
     const requestAbortController = requestAbortRef.current;
     if (!activeTurn) {
@@ -152,15 +154,6 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
       return;
     }
     cancelledTurnIdsRef.current.add(activeTurn.turnId);
-    /** 用户已请求停止时收起本轮旧审批；最终恢复资格仍由权威History决定。 */
-    function withdrawCancelledApprovals(): void {
-      setPresentation(function cancelInputs(current) { return { ...current, items: current.items.map(function cancel(item) {
-        if (item.kind === "input_notice" && item.turnId === activeTurn!.turnId && item.state === "queued") return { ...item, cancelled: true };
-        if (item.kind === "approval" && item.turnId === activeTurn!.turnId && item.state === "required") return { ...item, state: "resolved" as const };
-        return item;
-      }) }; });
-    }
-    withdrawCancelledApprovals();
     setMessages((previous) => previous.map((message) => (
       message.id === streamingMessageId || message.turnId === activeTurn?.turnId
         ? { ...message, activity: undefined, canContinue: false, recoveryError: undefined, stopState: "requesting" as const }
@@ -174,7 +167,7 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     setStopping(true);
     /** 当前停止结果只更新发起Session，切换页面后的迟到响应不污染新目标。 */
     function currentTarget(): boolean {
-      return currentSessionIdRef.current === activeTurn!.sessionId && options.currentWorkspaceIdRef.current === workspaceId;
+      return executionEpochRef.current===cancelEpoch && (!activeTurnRef.current || activeTurnRef.current.turnId===activeTurn!.turnId) && currentSessionIdRef.current === activeTurn!.sessionId && options.currentWorkspaceIdRef.current === workspaceId;
     }
     /** 请求超时只进入待确认；保留原请求继续送达，不撤销已经发出的停止意图。 */
     const request = fetch(getWorkspaceSessionUrl(workspaceId, activeTurn.sessionId, "/cancel")!, {
@@ -188,16 +181,17 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
           timeoutId = setTimeout(resolve, CANCEL_REQUEST_TIMEOUT_MS);
         })]);
         if (timeoutId) clearTimeout(timeoutId);
-        let confirmed = false;
+        let confirmed = false, finished = false, recoverable = false;
         // 失败响应与提示阈值都不覆盖权威终态；每次复查有独立超时，总次数有界。
         for (const delay of [0, 300, 900, 1800]) {
           if (!currentTarget()) return;
           if (delay) await new Promise<void>(function wait(resolve) { setTimeout(resolve, delay); });
           try {
-            const response = await fetch(getWorkspaceSessionUrl(workspaceId, activeTurn.sessionId, `/turn-state?turnId=${encodeURIComponent(activeTurn.turnId)}`)!, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+            const response = await fetch(getWorkspaceSessionUrl(workspaceId, activeTurn.sessionId, `/turn-state?turnId=${encodeURIComponent(activeTurn.turnId)}`)!, { cache: "no-store", signal: AbortSignal.timeout(15000) });
             console.log(response);
-            const state = response.ok ? await response.json() as { turnId?: string; cancellation?: string } : undefined;
-            if (state?.turnId === activeTurn.turnId && state.cancellation === "confirmed") { confirmed = true; break; }
+            const state = response.ok ? await response.json() as { turnId?: string; status?:string; cancellation?: string; canContinue?:boolean } : undefined;
+            if(state?.turnId===activeTurn.turnId && ["completed","failed","limit_reached"].includes(state.status ?? "")){finished=true;break;}
+            if (state?.turnId === activeTurn.turnId && state.cancellation === "confirmed") { confirmed = true; recoverable=state.canContinue===true; break; }
           } catch { /* 本次复查不可得，仍保留待确认并在预算内重试。 */ }
         }
         if (!currentTarget()) return;
@@ -215,14 +209,21 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
           ]);
         } finally { if (historyTimeout) clearTimeout(historyTimeout); }
         if (!currentTarget()) return;
-        setMessages(function cancellationStatus(previous) { return previous.map(function update(message) {
-          return message.turnId === activeTurn.turnId || message.id === streamingMessageId
-            ? { ...message, activity: undefined, recoveryError: undefined, stopState: confirmed ? "stopped" as const : "pending" as const, ...(!confirmed ? { canContinue: false } : {}) }
-            : message;
-        }); });
+        if(finished){clearActiveTurn();setLoading(false);return;}
+        setMessages(function cancellationStatus(previous) {
+          if(!currentTarget())return previous;
+          const matches=previous.filter(function own(m){return m.role==="assistant" && m.turnId===activeTurn.turnId && !m.inherited;});
+          const rows=confirmed && recoverable && !matches.length
+            ? [...previous,{id:"agent-turn-"+activeTurn.turnId,role:"assistant" as const,turnId:activeTurn.turnId,content:""}] : previous;
+          const visible=getTurnPresentationMessageIds(rows);
+          return rows.map(function update(message){
+            if(message.role!=="assistant" || message.inherited || message.turnId!==activeTurn.turnId)return message;
+            return {...message,activity:undefined,recoveryError:undefined,stopState:confirmed?"stopped" as const:"pending" as const,manualStop:confirmed || undefined,
+              canContinue:confirmed && recoverable && visible.has(message.id)};
+          });
+        });
         if (confirmed) clearActiveTurn();
         else {
-          withdrawCancelledApprovals();
           activeTurnRef.current = activeTurn;
           setActiveTurnId(activeTurn.turnId);
         }
@@ -322,19 +323,16 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     const observer = new AbortController();
     externalStreamAbortRef.current?.abort();
     externalStreamAbortRef.current = observer;
-    await loadHistory(sid, undefined, true);
-    if (!isCurrentQueueTarget(sid) || observer.signal.aborted) return;
+    const restored = await loadHistory(sid, undefined, true, observer.signal);
+    if (!restored || !isCurrentQueueTarget(sid) || observer.signal.aborted || activeTurnRef.current?.turnId !== turnId || awaitingApprovalRef.current || awaitingUserInputRef.current) return;
+    const cursor = options.readTurnCursor?.(sid, turnId);
+    cancelledTurnIdsRef.current.delete(turnId);
     const assistantId = `agent-turn-${turnId}`;
     setMessages((current) => current.some(function same(message) { return message.role === "assistant" && message.turnId === turnId; })
       ? current
       : [...current, { id: assistantId, role: "assistant", content: "", createdAt: current.find(function prompt(message) { return message.role === "user" && message.turnId === turnId; })?.createdAt, turnId, activity: "answer" }]);
-    if (awaitingApprovalRef.current || awaitingUserInputRef.current) { setLoading(false); return; }
-    manager.beginSession(createWorkspaceSessionKey(workspaceId, sid), turnId);
-    activeTurnRef.current = { sessionId: sid, turnId };
-    setActiveTurnId(turnId);
-    setLoading(true);
     try {
-      const response = await openTurnStream(workspaceId, sid, turnId, observer.signal);
+      const response = await openTurnStream(workspaceId, sid, turnId, observer.signal, cursor);
       console.log(response);
       if (!isCurrentQueueTarget(sid) || observer.signal.aborted) return;
       const streamOutcome = await consumeAgentStream(response, assistantId, sid);
@@ -371,10 +369,12 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     const previous = observedDirectoryRevisionRef.current;
     if (!previous || previous.key !== key) observedDirectoryRevisionRef.current = { key, revision };
     if (requestAbortRef.current) return;
-    if (!turnId) {
-      // ThreadStore的短run可能从未出现在running快照，也不在Inbox pending中；终态版本变化不能漏读。
-      if (previous?.key === key && previous.revision !== revision && item.phase !== "running" && item.phase !== "starting") {
+    const isLive = Boolean(turnId && (item.phase === "running" || item.phase === "starting"));
+    if (!isLive || !turnId) {
+      // 同一 Turn 暂停或收尾后释放观察身份，允许主控以后恢复到它的同一条流。
+      if (previous?.key === key && previous.revision !== revision) {
         observedDirectoryRevisionRef.current = { key, revision };
+        externallyObservedTurnRef.current = null;
         externalStreamAbortRef.current?.abort();
         void loadHistory(sessionId, undefined, true);
       }
@@ -382,17 +382,7 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     }
     observedDirectoryRevisionRef.current = { key, revision };
     if (externallyObservedTurnRef.current?.sessionId === sessionId && externallyObservedTurnRef.current.turnId === turnId) return;
-    if (activeTurnRef.current && activeTurnRef.current.turnId !== turnId && requestAbortRef.current) return;
-    const isLive = item.phase === "running" || item.phase === "starting";
-    const isWaiting = item.phase === "waiting_approval" || item.phase === "waiting_user_input";
-    if (!isLive && !isWaiting) return;
     externallyObservedTurnRef.current = { sessionId, turnId };
-    // 等待审批/回答只补权威历史；运行中的 Turn 才续接既有只读观察流。
-    if (isWaiting) {
-      externalStreamAbortRef.current?.abort();
-      void loadHistory(sessionId, undefined, true);
-      return;
-    }
     void observeHostStartedTurn(sessionId, turnId);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖只取触发身份；观察函数每次渲染重建，不参与依赖数组。
   }, [sessionItems, isChat, canWrite, sessionId, workspaceId, activeTurnId, loading]);
@@ -483,7 +473,7 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     setActiveTurnId(turnId);
     setLoading(true);
     // 点击即进入恢复中投影：隐藏旧继续入口与旧停止提示；重新显示只能来自权威 History 或新可恢复终态（P17 问题2）。
-    setMessages((current) => current.map((item) => item.id === messageId ? { ...item, activity: "answer", canContinue: false, termination: undefined, recoveryError: undefined, stopState: undefined } : item));
+    setMessages((current) => current.map((item) => item.id === messageId ? { ...item, activity: "answer", canContinue: false, termination: undefined, recoveryError: undefined, stopState: undefined, manualStop: undefined } : item));
     let observing = false;
     try {
       const response = await fetch(getWorkspaceSessionUrl(workspaceId, sessionId, "/continue")!, {
@@ -582,6 +572,7 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     if (isChat || !canWrite || interactionInFlightRef.current || cancelledTurnIdsRef.current.has(approval.turnId) || currentSessionIdRef.current !== sessionId || options.currentWorkspaceIdRef.current !== workspaceId) return;
     if (cancelInFlightRef.current) { notice.warning("任务正在停止，请等待服务端确认后再审批"); return; }
     if (!sessionId || !awaitingApprovalRef.current || activeTurnRef.current?.sessionId !== sessionId || activeTurnRef.current?.turnId !== approval.turnId) return;
+    if(approval.expiresAt!==undefined && Date.now()>=approval.expiresAt){await loadHistory(sessionId);return;}
     const interactionKey = JSON.stringify([sessionId, approval.turnId, approval.approvalId]);
     interactionInFlightRef.current = interactionKey;
     externalStreamAbortRef.current?.abort();
@@ -779,6 +770,6 @@ export function useTurnRecoveryActions(options: UseTurnRecoveryActionsOptions) {
     handleUserQuestion,
     cancelPendingInput,
     refreshTransport,
-    requestFollowQueuedTurn,
+    requestFollowQueuedTurn, observeHostStartedTurn,
   };
 }

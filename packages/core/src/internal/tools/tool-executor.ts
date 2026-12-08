@@ -4,6 +4,7 @@
 import { createThreadObservationDisplay } from "./thread-observation-display";
 import { isToolWithinCeiling } from "../../runtime/domain/product-mode";
 import { randomUUID } from "node:crypto";
+import {isViteBuildConstraint} from "../../runtime/domain/approval";
 import { hashNormalizedToolInput as hashInput } from "./normalized-tool-input";
 import { emitToolEvent } from "./tool-audit";
 import { createToolError, TOOL_ERROR_CODES, toToolError } from "./tool-error";
@@ -59,7 +60,10 @@ async function callExecutionAuthority<T>(operation: () => Promise<T>): Promise<T
   }
 }
 
-/** 将审批命令的已校验参数压缩为有限且脱敏的展示预览。 */
+/** 敏感参数沿用同一判断遮蔽并要求单次确认。 */
+const sensitiveCommandArgument=/(?:token|secret|passw(?:or)?d|credential|api[-_]?key|authorization|bearer\s|sk-[A-Za-z0-9_-]{12}|:\/\/[^\s/@]+:[^\s/@]+@|-----BEGIN .*PRIVATE KEY)/i;
+
+/** 按命令 schema 的输入上限展示完整参数，并遮蔽敏感值。 */
 function createSafeActionPreview(facts: ToolActionFacts): string | undefined {
   const preview = facts.approval?.preview;
   if (facts.operation === "mcp_tools_call" && facts.executionIsolation) {
@@ -78,38 +82,22 @@ function createSafeActionPreview(facts: ToolActionFacts): string | undefined {
   const args = Array.isArray(preview.args) ? preview.args : [];
   const safeArgs: string[] = [];
   let redactNext = false;
-  let truncated = false;
-  for (const value of args.slice(0, 12)) {
+  for (const value of args) {
     const argument = typeof value === "string" ? value : "";
-    const hasSensitiveName = /(?:token|secret|password|credential|api[-_]?key|authorization)/i.test(argument);
+    const hasSensitiveName = sensitiveCommandArgument.test(argument);
     if (redactNext) {
       safeArgs.push("<redacted>");
       redactNext = false;
       continue;
     }
     if (hasSensitiveName) {
-      if (argument.startsWith("-") && !argument.includes("=")) {
-        safeArgs.push(argument);
-        redactNext = true;
-      } else if (argument.includes("=")) {
-        safeArgs.push(`${argument.split("=", 1)[0]}=<redacted>`);
-      } else {
-        safeArgs.push("<redacted>");
-      }
-      continue;
-    }
-    if (argument.length > 120) {
-      safeArgs.push(`${argument.slice(0, 120)}…`);
-      truncated = true;
+      if (/^--?[a-zA-Z][\w-]*$/.test(argument)) {safeArgs.push(argument);redactNext=true;}
+      else safeArgs.push("<redacted>");
       continue;
     }
     safeArgs.push(argument);
   }
-  if (args.length > 12) truncated = true;
-  const text = [preview.program, ...safeArgs].join(" ").trim();
-  const limited = text.slice(0, 512);
-  const suffix = [truncated ? "（参数已截断）" : "", text.length > 512 ? "（超出展示预算已截断）" : ""].filter(Boolean).join("");
-  return limited && suffix ? `${limited}${suffix}` : limited || undefined;
+  return [sensitiveCommandArgument.test(preview.program)?"<redacted>":preview.program,...safeArgs].map(function quote(part){return /[\s"\\]/.test(part) ? JSON.stringify(part) : part;}).join(" ");
 }
 
 /** 协作工具共用的安全展示键：只表达读取/请求语义，不在标题里重复会话 ID 或消息正文。 */
@@ -454,6 +442,8 @@ function createToolDisplayFacts(facts: ToolActionFacts, metrics?: ToolDisplayFac
   // 只有成功执行才会传入 output；审批、拒绝与运行中阶段继续只提供通用类别事实。
   // 工具自带 projectDisplayDetail 时优先使用：原始结果含模型 serialized 输出不携带的受控字段。
   const detail = toolDetail ?? (output === undefined ? undefined : createToolDisplayDetail(facts.toolName, output));
+  const created = facts.toolName === "write_file" ? output as { changeType?:string; diskVerified?:boolean; addedLines?:number }|undefined : undefined;
+  if (created?.changeType === "create" && created.diskVerified === true && Number.isSafeInteger(created.addedLines) && created.addedLines! >= 0) metrics = { ...metrics, addedLines:created.addedLines! };
   const described = detail ? describeToolDisplayDetail(detail) : undefined;
   const job = output === undefined ? undefined : createJobDisplayFacts(facts, output);
   const describedJob = job ? describeJobDisplayFacts(job) : undefined;
@@ -480,6 +470,8 @@ function createApprovalRequest(
   hostExecution = false,
 ): ToolApprovalRequest {
   const allowedDecisions = policy.allowedApprovalDecisions ?? ["allow_once", "deny"];
+  const preview=createSafeActionPreview(facts);
+  const longCommand=facts.operation==="command" && preview!==undefined && preview.length>512;
   return {
     approvalId: randomUUID(),
     callId: request.callId,
@@ -496,9 +488,11 @@ function createApprovalRequest(
       operation: facts.operation,
       effect: facts.effect,
       destructive: facts.destructive,
-      resource: facts.resource,
+      resource: facts.windowsOperation?.kind==="read" ? "检查／读取文件："+facts.windowsOperation.targets.join("\n") : facts.resource,
       risk: facts.risk,
-      actionPreview: createSafeActionPreview(facts),
+      actionPreview: longCommand ? preview.slice(0,512)+"…" : preview,
+      ...(longCommand?{commandDetail:preview}:{}),
+      ...(facts.effect==="external" && (facts.externalTarget || facts.externalExecutionTarget) ? {exactExternalFile:true as const}:{}),
       ...(facts.commandCwd ? { cwd: facts.commandCwd } : {}),
       // 命令声明外部效果但没有精确目标声明：修改范围无法精确限定，展示层不得宣称"仅覆盖精确目标"。
       // Talk-Plan1022 CR R4：宿主执行命令即便声明了外部目标，进程也不受该文件范围约束，
@@ -656,9 +650,11 @@ export class ToolExecutor {
       }
 
       // 策略事实与执行阶段使用同一个调用身份，供受信工具派生精确目标。
-      const policyContext = { ...this.context, signal, toolCallId: request.callId, webFetchRedirectsRemaining: getWebFetchRedirectBudget(request.input) };
+      const policyContext = { ...this.context, reportingAgreement:request.toolName==="send_thread"?options.reportingAgreement:undefined, signal, toolCallId: request.callId, webFetchRedirectsRemaining: getWebFetchRedirectBudget(request.input) };
       await definition.validateInput?.(parsed.data, policyContext);
       const facts = await definition.createActionFacts(parsed.data, policyContext);
+      const command=facts.operation==="command"?facts.approval?.preview:undefined;
+      if(command && [command.program,command.cwd,...(Array.isArray(command.args)?command.args:[])].some(function sensitive(value){return typeof value==="string" && sensitiveCommandArgument.test(value);}))facts.requireSingleApproval=true;
       display = { ...createToolDisplayFacts(facts), observation: createThreadObservationDisplay(request.toolName, parsed.data) };
       // Stage 3/4：run_command（前台）与 start_background_job（后台）是仅有的两个进程类
       // 入口。先解析沙箱执行范围：绑定缺失或能力不可执行都得到 undefined，evaluate 时以
@@ -712,6 +708,27 @@ export class ToolExecutor {
           ...(!sandboxScope && !directSandboxBypass && sandboxDiagnostics.length ? { diagnostics: sandboxDiagnostics } : {}),
         };
       }
+      // 仅对受信工作区、已识别的类型检查开放精确授权；输入和执行边界共同组成身份。
+      if(facts.localCommand)facts.stableConstraint="cmd:local:"+hashInput({operation:facts.localCommand,tool:request.toolName,inputHash,workspace:policyContext.workspaceRoot});
+      const build=facts.localCommand?.kind==="vite"?facts.localCommand:undefined;
+      if(build){
+        if(build.buildIdentity && !facts.requireSingleApproval && (sandboxScope || directSandboxBypass)){
+          facts.stableConstraint="cmd:vite:v1:"+hashInput({command:facts.stableConstraint,mode:policyContext.permissionMode,execution:sandboxScope?.execution??"direct",policy:sandboxScope?.policy});
+        }else facts.requireSingleApproval=true;
+      }
+      const exactCheck=!!facts.typecheckTargets && (!!sandboxScope || facts.nodeSyntaxCheck===true && directSandboxBypass) && !facts.externalExecutionTarget && !facts.requireSingleApproval && policyContext.workspaceTrusted===true;
+      if(facts.typecheckTargets && !exactCheck)facts.requireSingleApproval=true;
+      if(exactCheck)facts.stableConstraint="cmd:check:"+hashInput({command:facts.stableConstraint,node:process.execPath,inputHash,targets:facts.typecheckTargets,execution:sandboxScope?.execution??(directSandboxBypass?"direct":"sandbox"),policy:sandboxScope?.policy,permission:policyContext.permissionMode});
+      if(exactCheck && facts.nodeSyntaxCheck){
+        facts.risk="read_only";
+        facts.effect="none";
+        if(facts.approval)facts.approval.reason="检查工作区内单个 JavaScript 文件的语法";
+      }
+      if(facts.windowsOperation?.kind==="move"){
+        if((sandboxScope || directSandboxBypass) && !facts.requireSingleApproval && policyContext.workspaceTrusted===true)
+          facts.stableConstraint="cmd:move:"+hashInput({command:facts.stableConstraint,inputHash,operation:facts.windowsOperation,cwd:facts.commandCwd,execution:sandboxScope?.execution??(directSandboxBypass?"direct":"sandbox"),policy:sandboxScope?.policy,permission:policyContext.permissionMode});
+        else facts.requireSingleApproval=true;
+      }
       const grantMatched = facts.externalExecutionTarget ? executionAuthorization !== null : this.policyEngine.canUsePersistentGrant(policyContext, facts)
         && await policyContext.resolvePersistentGrant?.({ toolName: request.toolName, inputHash, input: parsed.data, constraint: facts.stableConstraint, risk: facts.risk }) === true;
       const hostExecution = sandboxScope?.execution === "host";
@@ -744,8 +761,10 @@ export class ToolExecutor {
           consumed = hostExecution || this.policyEngine.requiresSingleApproval(policyContext, facts)
             ? executionAuthorization !== null && request.approval?.decision === "allow_once"
             : executionAuthorization !== null;
-        } else consumed = await this.consumeApproval(request, inputHash, policy.allowedApprovalDecisions, policy.constraint);
+        } else consumed = await this.consumeApproval(request, inputHash, policy.allowedApprovalDecisions, policy.constraint, !!build);
       }
+      if(build && policy.decision==="allow" && request.approval && !await this.consumeApproval(request,inputHash,["allow_once","allow_workspace"],facts.stableConstraint))throw createToolError(TOOL_ERROR_CODES.APPROVAL_MISMATCH,"原构建审批已失效");
+      if((exactCheck || facts.windowsOperation?.kind==="read") && policy.decision==="allow" && request.approval && !await this.consumeApproval(request,inputHash,["allow_once","allow_session","allow_workspace"],facts.stableConstraint))throw createToolError(TOOL_ERROR_CODES.APPROVAL_MISMATCH,"原审批失效");
       if (policy.decision === "approval_required" && !consumed) {
         const approval = createApprovalRequest(request, inputHash, policy.constraint ?? inputHash, policy, facts, display, hostExecution);
         if (facts.externalExecutionTarget) await callExecutionAuthority(async function freezeExecution() { await externalAuthority!.freeze({ approval, input: parsed.data }); });
@@ -772,6 +791,9 @@ export class ToolExecutor {
         ...policyContext,
         reportingAgreement: request.toolName === "send_thread" ? options.reportingAgreement : undefined,
         browserApprovalConsumed: request.toolName === "browser" && policy.decision === "approval_required" && consumed && request.approval?.decision === "allow_once" ? true : undefined,
+        localCommand:facts.localCommand,
+        windowsOperation:facts.windowsOperation,
+        ...(exactCheck ? {approvedTypecheck:{cwd:facts.commandCwd!,targets:facts.typecheckTargets!}} : {}),
         ...(sandboxScope ? { sandboxPolicy: sandboxScope } : {}),
         ...(directSandboxBypass || sandboxScope?.execution === "host" ? { sandboxExecutionOverride: "direct" as const } : {}),
         // Talk-Plan1013 Stage5 R3：外部文件修改授权绑定——到达此处必已过外部 gate（deny 已拒绝、
@@ -950,7 +972,7 @@ export class ToolExecutor {
     // Talk-Plan1013 Stage5 R2：内存路径消费后，外部文件审批再经同一持久底座标记一次消费，
     // 避免同一进程内内存消费后跨进程重放（恢复路径只认持久消费标记）。
     // R1：降级审批同样持久一次认领，崩溃窗口与重复 continue 不得再次直执。
-    if ((isExternalFileConstraint(pending.constraint) || isNoSandboxExecConstraint(pending.constraint)) && this.context.validateApproval) {
+    if ((isExternalFileConstraint(pending.constraint) || isNoSandboxExecConstraint(pending.constraint) || isViteBuildConstraint(pending.constraint) || pending.constraint?.startsWith("cmd:read:") || pending.constraint?.startsWith("cmd:check:") || pending.constraint?.startsWith("cmd:move:")) && this.context.validateApproval) {
       const persisted = await this.context.validateApproval({
         approvalId: pending.approvalId,
         decision: request.approval.decision,
@@ -975,3 +997,4 @@ export class ToolExecutor {
     if (latest === "deny") throw createToolError(TOOL_ERROR_CODES.COMMAND_FORBIDDEN, "该外部目标在批准后已被显式规则拒绝，本次执行已停止");
   }
 }
+

@@ -25,6 +25,7 @@ export interface CliSessionEntry {
   hydrated: boolean;
   opened: boolean;
   parentSessionId?: string;
+  forkHistory?:boolean;
   historyCursor?: string;
   historyMore: boolean;
   historyLoading: boolean;
@@ -101,6 +102,7 @@ export function createCliSessionManager(options: {
     entries.set(id, entry); bind(entry); return entry;
   }
   const initial = attach(options.initialSession.id, options.initialSession.title, options.initialController, true);
+  initial.forkHistory=!!options.initialSession.forkSource;
   initial.pendingPrompts = options.initialSession.presentation?.messages.filter(function user(message) { return message.role === "user"; }) ?? [];
   directory.set(initial.sessionId, { sessionId: initial.sessionId, title: initial.title });
 
@@ -197,13 +199,44 @@ export function createCliSessionManager(options: {
     if (!options.readEventPage) throw new Error("CLI_SESSION_HISTORY_UNAVAILABLE");
     entry.historyLoading = true;
     try {
+      if(entry.forkHistory){
+        let cursor:number|undefined;
+        const names:string[]=[];
+        do{
+          const assets=await options.runtime.sessions.listAttachments({sessionId,cursor,limit:100});
+          names.push(...assets.items.map(function name(asset){return asset.name;}));cursor=assets.nextCursor;
+        }while(cursor!==undefined);
+        if(stopped || selectedId!==sessionId)return;
+        entry.attachments=names;
+        do{
+          const page=await options.runtime.sessions.readForkHistory({sessionId,cursor,limit:100});
+          if(stopped || selectedId!==sessionId)return;
+          for(const row of page.items){
+            if(row.role==="user")entry.store.recordPrompt(row.content,"history",row.id);
+            else entry.store.recordForkReply(row.id,[...(row.turnSegments??[]).flatMap(s=>[s.content,...s.processSteps.map(p=>p.message)]),...(row.processSteps??[]).map(function step(s){return s.message;}),...(row.editDiffs??[]).map(d=>d.filePath+"\n"+d.diff),row.content].join("\n"));
+          }
+          cursor=page.nextCursor;
+        }while(cursor!==undefined);
+        entry.forkHistory=false;
+      }
       const page = await options.readEventPage(sessionId, { cursor: entry.historyCursor, limit: 100 });
       if (stopped || selectedId !== sessionId || entry.controller.isExecuting?.()) return;
       const through = page.nextCursor ? Date.parse(page.items[page.items.length - 1]?.timestamp ?? "") : Infinity;
-      const prompts = (entry.pendingPrompts ?? []).filter(function visible(message) { return message.createdAt <= through; });
+      const needsInbox=page.items.some(function consumed(row){return row.event.type==="input_consumed";}) || !!entry.pendingPrompts?.length;
+      const inputs=needsInbox ? await options.runtime.inbox?.list({sessionId}) ?? [] : [];
+      if(stopped || selectedId!==sessionId || entry.controller.isExecuting?.())return;
+      const bound=inputs.filter(function human(i){return i.delivery==="steer" && i.turnId && i.status==="consumed" && i.origin?.kind!=="thread";});
+      const prompts = (entry.pendingPrompts ?? []).filter(function visible(message) { return message.createdAt <= through && !bound.some(function same(i){return message.id==="input:"+i.inputId || message.id===i.inputId || !!i.clientMessageId && message.id===i.clientMessageId;}); });
       entry.pendingPrompts = (entry.pendingPrompts ?? []).filter(function later(message) { return message.createdAt > through; });
-      const history = [...prompts.map(function prompt(message) { return { at: message.createdAt, prompt: message.content, event: undefined as AgentEventEnvelope | undefined }; }), ...page.items.map(function event(envelope) { return { at: Date.parse(envelope.timestamp), prompt: undefined as string | undefined, event: envelope }; })].sort(function chronological(a, b) { return a.at - b.at; });
-      for (const item of history) { if (item.event) entry.controller.observe?.([item.event]); else if (item.prompt) entry.store.recordPrompt(item.prompt); }
+      const history = [...prompts.map(function prompt(message) { return { at: message.createdAt, prompt: message, event: undefined as AgentEventEnvelope | undefined }; }), ...page.items.map(function event(envelope) { return { at: Date.parse(envelope.timestamp), prompt: undefined as typeof prompts[number] | undefined, event: envelope }; })].sort(function chronological(a, b) { return a.at - b.at; });
+      for (const item of history) { if (item.event) {
+        const envelope=item.event,event=envelope.event;
+        entry.controller.observe?.([envelope]);
+        if(event.type==="input_consumed"){
+          const input=bound.find(function same(i){return i.turnId===envelope.turnId && i.inputId===event.inputId;});
+          if(input)entry.store.addPendingPrompt(input.content,{inputId:input.inputId,delivery:input.delivery});
+        }
+      } else if (item.prompt) entry.store.recordPrompt(item.prompt.content,true,item.prompt.id); }
       if (entry.summaryKnown) { reconcileObservedIdentity(entry, { activeTurnId: entry.summaryTurnId, status: entry.summaryStatus }); syncCurrentInteraction(entry); }
       entry.historyCursor = page.cursor ?? page.nextCursor ?? entry.historyCursor;
       entry.historyMore = Boolean(page.nextCursor);
@@ -279,11 +312,13 @@ export function createCliSessionManager(options: {
       const session = await options.runtime.sessions.get(sessionId);
       if (!session || session.productMode !== "work" || session.projectId !== options.projectId || stopped || generation !== selectionGeneration) return;
       entry = attach(session.id, session.title, options.createController(session.id), true);
+      entry.forkHistory=!!session.forkSource;
       entry.pendingPrompts = session.presentation?.messages.filter(function user(message) { return message.role === "user"; }) ?? [];
     } else if (!entry.opened) {
       const session = await options.runtime.sessions.get(sessionId);
       if (!session || session.productMode !== "work" || session.projectId !== options.projectId || stopped || generation !== selectionGeneration) return;
       entry.opened = true; entry.hydrated = false;
+      entry.forkHistory=!!session.forkSource;
       entry.pendingPrompts = session.presentation?.messages.filter(function user(message) { return message.role === "user"; }) ?? [];
       bind(entry);
     }
@@ -315,6 +350,14 @@ export function createCliSessionManager(options: {
     directoryState: function directoryState() { return { loading: directoryLoading, more: !directoryLoaded || Boolean(directoryCursor) }; },
     selected: function selected() { return entries.get(selectedId)!; },
     related: function related(sessionId = selectedId) { return [...entries.values()].filter(function child(entry) { return entry.sessionId !== sessionId && entry.parentSessionId === sessionId; }); },
+    listForkPoints(query:{sessionId:string;cursor?:number;limit:number}):Promise<{items:{turnId:string;excerpt:string}[];nextCursor?:number}>{return options.runtime.sessions.listForkPoints(query);},
+    async fork(entry:CliSessionEntry,atTurnId:string,requestId:string){
+      const generation=selectionGeneration;
+      const receipt=await options.runtime.sessions.fork({sourceSessionId:entry.sessionId,atTurnId,requestId});
+      const session=await options.runtime.sessions.get(receipt.sessionId);
+      directory.set(receipt.sessionId,{sessionId:receipt.sessionId,title:session?.title??"新对话"});notify();
+      if(selectedId===entry.sessionId && generation===selectionGeneration)await select(receipt.sessionId);
+    },
     select, refresh, loadDirectory, loadHistory, handleResult, stop,
     subscribe: function subscribe(listener: () => void) { listeners.add(listener); return function unsubscribe() { listeners.delete(listener); }; },
     /** 首屏不等待历史；仅已打开/关联活动目标后续按游标有界观察。 */

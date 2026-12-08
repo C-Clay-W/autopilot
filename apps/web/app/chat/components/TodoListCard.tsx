@@ -8,6 +8,7 @@ import type { TodoItem } from "@autopilot-agent/core";
 import { selectTodoSnapshot, type AgentPresentationState, type TodoSnapshotItem } from "@autopilot-agent/presentation";
 
 interface TodoListCardProps {
+  desktop?:boolean;
   item: TodoSnapshotItem;
 }
 
@@ -33,13 +34,13 @@ function getTodoContentClass(status: TodoItem["status"]): string {
 }
 
 /** 渲染 Todo 完整清单行；导出仅供测试直接校验展开态结构与降级样式。 */
-export function TodoListRows({ todos }: { todos: TodoItem[] }) {
+export function TodoListRows({ todos, desktop=false }: { todos: TodoItem[]; desktop?:boolean }) {
   return (
-    <ul className="mt-2 border-t border-ink/20 pt-1">
+    <ul className={desktop?"mt-3 space-y-2 border-t border-border pt-3":"mt-2 border-t border-ink/20 pt-1"}>
       {todos.map(function renderTodoRow(todo, index) {
         return (
           <li key={`${index}-${todo.content}`} className="flex items-start gap-2 py-0.5">
-            <span className={`w-4 shrink-0 text-center ${todo.status === "in_progress" ? "text-accent" : "text-muted"}`} aria-hidden="true">{getTodoStatusGlyph(todo.status)}</span>
+            {desktop ? <span aria-hidden="true" className={"mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border text-xs "+(todo.status==="completed"?"border-success/40 bg-success/10 text-success":todo.status==="in_progress"?"border-accent bg-selected text-accent":"border-input-border")}>{todo.status==="completed"?"✓":todo.status==="in_progress"?"•":""}</span> : <span className={`w-4 shrink-0 text-center ${todo.status === "in_progress" ? "text-accent" : "text-muted"}`} aria-hidden="true">{getTodoStatusGlyph(todo.status)}</span>}
             <span className="sr-only">{getTodoStatusLabel(todo.status)}</span>
             <span className={getTodoContentClass(todo.status)}>{todo.content}</span>
           </li>
@@ -50,7 +51,7 @@ export function TodoListRows({ todos }: { todos: TodoItem[] }) {
 }
 
 /** 渲染 Session 任务链当前 Todo 单卡；空表代表模型显式清空，不渲染任何节点。 */
-export default function TodoListCard({ item }: TodoListCardProps) {
+export default function TodoListCard({ item,desktop=false }: TodoListCardProps) {
   const [expanded, setExpanded] = useState(false);
   if (item.todos.length === 0) return null;
   const contentId = `todo-body-${item.id}`;
@@ -65,15 +66,15 @@ export default function TodoListCard({ item }: TodoListCardProps) {
   }
 
   return (
-    <section className="mt-3 border-2 border-ink bg-card px-3 py-2 text-xs" aria-label="Todo">
-      <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={contentId} className="flex w-full items-center gap-2 py-0.5 text-left hover:bg-ink/10">
+    <section className={desktop?"mt-3 rounded-xl border border-border bg-surface p-4 text-sm text-ink":"mt-3 border-2 border-ink bg-card px-3 py-2 text-xs"} aria-label="Todo">
+      <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={contentId} className={desktop?"flex w-full items-center gap-2 rounded-md text-left focus-visible:outline-accent hover:bg-hover":"flex w-full items-center gap-2 py-0.5 text-left hover:bg-ink/10"}>
         <span className="shrink-0 font-semibold text-ink">Todo</span>
-        <span className="shrink-0 text-muted" title={`已完成 ${completed}/${total}`}>{completed}/{total}</span>
+        <span className={desktop?"shrink-0 rounded-full bg-hover px-2 text-xs tabular-nums text-muted":"shrink-0 text-muted"} title={`已完成 ${completed}/${total}`}>{completed}/{total}</span>
         {activeTodo ? <span className="min-w-0 flex-1 truncate font-semibold text-accent" title={activeTodo.activeForm}>{activeTodo.activeForm}</span> : null}
         <span className={`shrink-0 text-muted text-[1.3em]${activeTodo ? "" : " ml-auto"}`} aria-hidden="true">{expanded ? "▾" : "▸"}</span>
       </button>
       <p role="status" aria-live="polite" className="sr-only">{statusMessage}</p>
-      {expanded ? <div id={contentId}><TodoListRows todos={item.todos} /></div> : null}
+      {expanded ? <div id={contentId}><TodoListRows desktop={desktop} todos={item.todos} /></div> : null}
     </section>
   );
 }

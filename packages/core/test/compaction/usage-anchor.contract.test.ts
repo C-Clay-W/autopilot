@@ -25,7 +25,7 @@ async function collectEvents(generator: AsyncIterable<AgentLoopEvent>): Promise<
 
 /** 创建 durable Session，确保 checkpoint 会被内存端口保存。 */
 async function seedSession(ports: ReturnType<typeof createMemoryPorts>, sessionId: string): Promise<void> {
-  await ports.sessionStore.save({ id: sessionId, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
+  await ports.sessionStore.save({ id: sessionId, projectId: "project", productMode: "work", workContextVersion: 1, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
 }
 
 describe("Step 2 durable usage anchor", function usageAnchorContractSuite() {
@@ -135,13 +135,14 @@ describe("Step 2 durable usage anchor", function usageAnchorContractSuite() {
     await seedSession(ports, sessionId);
     await ports.checkpointStore.save(sessionId, {
       turnId: "usage-anchor-compact-turn", status: "completed", stepCount: 1,
-      messages: [createAgentTextMessage("user", "旧内容")], completedCallIds: [],
+      messages: [createAgentTextMessage("user", "旧内容"), createAgentTextMessage("assistant", "旧回复"), createAgentTextMessage("user", "近期任务")], completedCallIds: [],
       usageAnchor: { usage: { inputTokens: 50, outputTokens: 10, contextTokens: 60 }, messageCount: 1, toolSignature: getToolSignature([]) },
     });
     await ports.turnStore.save({ id: "usage-anchor-compact-turn", sessionId, status: "completed", frozenRunConfig: { workContextVersion: 1, capabilityCeiling: { productMode: "work" } }, startedAt: Date.now() });
     const runtime = createAgentRuntime({ ports });
-    const result = await runtime.turns.compact({ sessionId, turnId: "usage-anchor-compact-turn", trigger: "manual" });
-    expect(result.messages).toHaveLength(1);
+    const result = await runtime.turns.compact({ sessionId, turnId: "usage-anchor-compact-turn", trigger: "manual", preserveRecentTurns: 1, targetTokens: 8000, sampler: {async sample(){return {content:"摘要",toolCalls:[],reasoningSummary:""};}} });
+    expect(result.outcome).toBe("changed");
+    expect(result.messages.at(-1)).toEqual(createAgentTextMessage("user","近期任务"));
     expect((await ports.checkpointStore.getLatest(sessionId))?.usageAnchor).toBeUndefined();
   });
 });

@@ -52,6 +52,21 @@ describe("SessionTaskManager", function sessionTaskManagerSuite() {
     expect(manager.getSessionSnapshot(bKey)?.terminalNotice).toBe("failure");
   });
 
+  it("未挂载正文的清单会话按真实回合提醒，查看 A 保留 B，旧清单回执不重新点亮",function listedTerminal(){
+    const manager=createManager("p",[createSession("a"),createSession("b")]);
+    const a=createWorkspaceSessionKey("p","a"),b=createWorkspaceSessionKey("p","b");
+    const at=Date.now()+1;
+    manager.observeListedTerminal(a,"old","turn_completed",0);
+    expect(manager.getSessionSnapshot(a)?.terminalNotice).toBeNull();
+    manager.observeListedTerminal(a,"new","turn_completed",at);
+    manager.observeListedTerminal(b,"other","turn_failed",at);
+    expect(manager.getSessionSnapshot(a)?.terminalNotice).toBe("success");
+    manager.selectSession(a);manager.selectSession(null);
+    manager.observeListedTerminal(a,"new","turn_completed",at);
+    expect(manager.getSessionSnapshot(a)?.terminalNotice).toBeNull();
+    expect(manager.getSessionSnapshot(b)?.terminalNotice).toBe("failure");
+  });
+
   it("刷新单个工作区不会清理其他工作区的会话", function keepsOtherWorkspaceOnScopedRefresh() {
     const manager = createManager("workspace-a", [createSession("a")]);
     manager.syncWorkspaceSessions("workspace-b", [createSession("b")]);

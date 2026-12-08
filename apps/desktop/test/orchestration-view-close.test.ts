@@ -8,14 +8,14 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { IPty } from "node-pty";
-import { ManagedTerminalHost, type ManagedCloseTarget } from "../src/managed-terminal-host";
-import type { ManagedLeaseActivity, ManagedRuntimeCommand, ManagedRuntimeIdentity } from "../src/managed-runtime-service";
-import { OrchestrationDesktop } from "../src/orchestration-desktop";
-import { OrchestrationService } from "../src/orchestration-service";
-import type { OrchestrationAssignment, OrchestrationRun } from "../src/orchestration-store";
-import { saveViewCloseProgress } from "../src/orchestration-view-close";
-import { closeManagedSessions, locateManagedSession } from "../src/orchestration-layout";
-import { attachManagedSessions, initialManagedLayout, leaves, type DesktopWorkspace } from "../src/workspace";
+import { ManagedTerminalHost, type ManagedCloseTarget } from "../src/main/terminal/managed-terminal-host";
+import type { ManagedLeaseActivity, ManagedRuntimeCommand, ManagedRuntimeIdentity } from "../src/shared/node/managed-runtime-service";
+import { OrchestrationDesktop } from "../src/main/orchestration/orchestration-desktop";
+import { OrchestrationService } from "../src/main/orchestration/orchestration-service";
+import type { OrchestrationAssignment, OrchestrationRun } from "../src/main/orchestration/orchestration-store";
+import { saveViewCloseProgress } from "../src/main/orchestration/orchestration-view-close";
+import { closeManagedSessions, locateManagedSession } from "../src/renderer/orchestration/orchestration-layout";
+import { attachManagedSessions, initialManagedLayout, leaves, type DesktopWorkspace } from "../src/shared/workspace";
 
 /** 使用独立账本保留真实事务，Worker 只替代状态查询和持久报告的投递。 */
 async function fixture(t: TestContext) {

@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { createDesktopStatus, projectDesktopSession } from "../src/desktop-status.js";
 import type { TurnExecutionView } from "@autopilot-agent/core";
-import { ApStatusHost } from "../../desktop/src/ap-status-host";
-import { sessionTask } from "../../desktop/src/workspace";
+import { ApStatusHost } from "../../desktop/src/main/terminal/ap-status-host";
+import { sessionTask } from "../../desktop/src/shared/workspace";
 
 /** 有界等待真实本机通道接收状态，超时保留具体断言。 */
 async function waitForStatus(check: () => boolean): Promise<void> {

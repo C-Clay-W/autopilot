@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { browserModSource, browserOpenCodeSource, browserRunnerSource } from "../src/browser-integration";
+import { browserModSource, browserOpenCodeSource, browserRunnerSource } from "../src/main/browser/browser-integration";
 
 const TEST_PERMIT = "a".repeat(64);
 /** VM仅提供确定的受管运行时；实际Shell/Server组合另有独立特性用例。 */

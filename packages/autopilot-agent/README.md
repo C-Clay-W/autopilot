@@ -1,61 +1,75 @@
-<!-- 本文件用于 npm 用户了解 CLI 安装、配置和使用方式。 -->
-# Autopilot Agent — 用户手册
-
-本地工作区中的 AI 编程助手，可以读写文件、执行命令、调用已授权 MCP 工具并保存会话。敏感操作受工作区 Trust、权限与审批控制。
-
-本 npm 包分发 CLI，不包含 Web 或 Desktop 应用，也不提供私有知识库 RAG、AutoMemory 或内置浏览器预览。
-
-本手册以已发布 npm 0.4.0 的安装和配置为基础。推荐 Node 20.20.2 与 npm 10。
-
-## 0.4.0 Desktop 示例截图
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-mode-selection.png" alt="Desktop 模式选择" width="960"><br>
-  <em>Desktop 模式选择</em>
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-logo.png" alt="Autopilot TUI logo" width="440">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-orchestration.png" alt="Orchestration" width="960"><br>
-  <em>Orchestration</em>
+  <strong>Autopilot Agent</strong><br>
+  本地 AI 编程助手：阅读与修改项目、执行开发命令、跟踪后台任务、管理会话。<br>
+  CLI、Desktop 和本地 Web 共享 TypeScript Agent Runtime。
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-parallel.png" alt="Parallel" width="960"><br>
-  <em>Parallel</em>
+  <a href="https://www.npmjs.com/package/autopilot-agent"><img src="https://img.shields.io/npm/v/autopilot-agent?style=flat-square" alt="npm version"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-runtime-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 运行时"></a>
+  <a href="https://github.com/C-Clay-W/autopilot/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License: MIT"></a>
 </p>
 
-## 0.3.0 示例截图
+<p align="center">作者：ClayW</p>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-cli-collaboration.png" alt="Autopilot 0.3.0 CLI 主子会话协作" width="960"><br>
-  <em>CLI 主子会话协作</em>
-</p>
+## 0.5.0 从哪里开始
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-chat-charts.png" alt="Intelligent UI" width="960"><br>
-  <em>Intelligent UI</em>
-</p>
+| 想做的事 | 入口 |
+|---|---|
+| 在桌面项目中让 AP 工作，边看会话边审阅文件 | 安装 Desktop，在欢迎页选择 **Work**。Work 0.5.0 随安装包提供，首次启动自动离线加载。 |
+| 在命令行执行任务或写脚本 | 安装 npm 入口包后，在项目目录运行 `ap`。使用 `/fork` 从一条已完成回复另开会话，`/attachments` 查看已上传图片。 |
+| 并排操作多个终端，或由 AP 主控委派任务 | 在 Desktop 选择 Parallel 或 Orchestration。 |
+| 在浏览器对话、阅读或审阅工作区 | 从源码启动 Web。Chat 处理临时附件，Work 在受信项目中读写文件，可查看同机 Desktop Work 的会话历史。 |
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-web-approval.png" alt="Autopilot 0.3.0 Web Work 子会话审批提示" width="960"><br>
-  <em>Web Work 子会话审批提示</em>
-</p>
+## 为什么做 Autopilot
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-web-progress.png" alt="Autopilot 0.3.0 Web Work 协作进展" width="960"><br>
-  <em>Web Work 协作进展</em>
-</p>
+**一个 Agent 编排不依赖第三方框架、Provider 中立、按五个包分层的本地 AI 编程助手。** 主循环、上下文预算与压缩、工具调度、会话与审批由项目自行实现；CLI、Desktop Work 与本地 Web 共用同一套 Runtime。
 
-## 安装
+- **掌握执行链路**：从模型采样、工具调用到结果回填与 checkpoint 恢复，关键状态与控制逻辑都可在源码中追溯。
+- **模型协议与内核分离**：内核使用 Provider 中立消息，由协议 Adapter 处理 OpenAI Responses、Chat Completions 与 Anthropic Messages，避免把某一家模型的 wire 格式写进主循环。
+- **同一内核，多种界面**：Core 管执行，Adapters 接宿主，Presentation 投影事件，三个宿主消费这些能力；无需为不同界面维护两套 Agent 编排。
+- **把依赖用在合适的边界**：保留文件解析、向量存储、数据库驱动、参数校验、终端渲染和系统沙箱等成熟实现，把自研投入放在 Agent 的行为与控制链路上。
 
-需要 **Node.js >=20.11.0 且 <22** 和 npm。首次安装需要网络连接；部分依赖包含平台二进制或安装脚本。
+这里的“零框架依赖”指 **Agent 编排源码不调用第三方 Agent 框架**，不是零第三方包。具体证据与取舍见 [依赖审计：哪些自研，哪些交给成熟库](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/dependency-audit.md)。
+
+## 架构一览
+
+```mermaid
+flowchart TB
+  entry[autopilot-agent npm 入口] --> cli[CLI · Ink / text / JSONL]
+  desktop[Desktop · Electron] --> terminals[Parallel / Orchestration]
+  terminals --> cli
+  desktop --> plugin[内置 Work 插件 · 会话界面]
+  plugin -->|受限桥接| worker[Desktop Work Worker]
+  web[本地 Web · Chat / Work] --> runtime[Core · Turn / 工具 / 审批]
+  cli --> runtime
+  worker --> runtime
+  cli --> presentation[Presentation · 事件与时间线]
+  web --> presentation
+  worker --> presentation
+  runtime --> models[OpenAI Responses / Chat Completions / Anthropic Messages]
+  cli --> adapters[Adapters · Node 存储与宿主能力]
+  web --> adapters
+  worker --> adapters
+  adapters -->|RuntimePorts| runtime
+```
+
+图中箭头表示安装、调用或能力装配关系。五个可发布包是入口包、CLI、Presentation、Core 和 Adapters；Web 是源码应用，Desktop 提供独立安装包。RAG 是 Core 可供宿主装配的能力，npm CLI 不提供私有知识库 RAG。
+
+## 安装 CLI
+
+先安装 Node.js 和 npm。当前源码可使用 Node 26，入口包和 CLI 包均未设置 `engines.node`。通过 npm 安装指定版本时，版本检查以该版本发布时的包清单为准。
 
 ```bash
-npm install -g autopilot-agent@0.4.0
+npm install -g autopilot-agent@0.5.0
 ap --help
 ```
 
-只需安装这个包，npm 会自动安装匹配版本的 Core、Adapters、Presentation 和 CLI。`ap` 与 `autopilot` 是等价命令。
+主包自动带入 Core、Adapters、Presentation 和 CLI。ap 与 autopilot 等价。完整安装、模型配置、使用和排错见 [主包使用手册](https://github.com/C-Clay-W/autopilot/blob/main/packages/autopilot-agent/README.md)。npm CLI 不包含 Web 应用。
 
 ## 配置 settings.json
 
@@ -99,7 +113,7 @@ CLI 不读取开发仓库的 Web `.env.local`，用户无需复制该文件。�
 
 示例域名和模型必须替换。route 的 id 必须等于字典 key，credentialRef.provider 必须等于该 id，key 对应用户文件 env 中的凭据名，models 非空且 id 不重复；Base URL 不追加 `/chat/completions`。不要同时设置 `env.ANTHROPIC_MODEL`，它会优先选择默认主连接。
 
-支持的协议为 `anthropic-messages`、`openai-chat-completions` 和 `openai-responses`。OpenAI Responses 的连接、模型和推理配置示例见 [CLI 参考](../../agent/doc/CLI-Reference.md)。
+支持的协议为 `anthropic-messages`、`openai-chat-completions` 和 `openai-responses`。OpenAI Responses 的连接、模型和推理配置示例见 [CLI 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/CLI-Reference.md)。
 
 ### 常用可选参数
 
@@ -109,7 +123,7 @@ CLI 不读取开发仓库的 Web `.env.local`，用户无需复制该文件。�
 | `env.ANTHROPIC_MODEL` | 可接受模型 ID/alias，但优先于顶层 model；推荐省略，避免覆盖后续 config set model |
 | `availableModels` | User-only，非空且无重复的字符串数组；限制默认连接的主/子模型选择，不声明能力；route 模型仍使用其 models 清单 |
 | `modelOverrides` | User-only，字符串映射对象；只允许单跳替换，禁止自映射、链和循环；结果仍需属于合法模型目录 |
-| `effortLevel` | 顶层字符串 low/medium/high；最终效果受模型与协议能力限制 |
+| `effortLevel` | 顶层字符串 none/low/medium/high/xhigh/max；最终效果受模型与协议能力限制 |
 | `env.CLAUDE_CODE_EFFORT_LEVEL` | 根据模型能力选择的推理强度，优先于顶层；auto/unset 清除显式 effort，不等于关闭思考 |
 | `alwaysThinkingEnabled` | JSON 布尔值，不写成字符串；实际请求仍取决于模型能力 |
 | `maxOutputTokens` | User-only，JSON 整数 1–1,000,000；输出预算，不是上下文大小 |
@@ -166,7 +180,7 @@ npm uninstall -g autopilot-agent
 
 卸载 npm 包不表示删除用户配置、凭据或会话数据。
 
-## npm 0.4.0 的已知限制
+## npm 0.5.0 的已知限制
 
 - Windows 不启用 OS 进程沙箱；命令和后台 Job 按权限模式与风险审批后以当前用户权限执行，host MCP 另按授权执行，审批不提供隔离。`ap sandbox status` / `ap sandbox setup --yes` 返回停用报告，不安装 Windows 沙箱。
 - 后台 Job 的完整进程树回收仍有真实环境验收边界；不要仅凭根进程退出判断整棵进程树已停止。macOS 继续使用 Seatbelt，沙箱不可用时受隔离保护的命令拒绝执行。
@@ -190,6 +204,7 @@ npm uninstall -g autopilot-agent
 
 | 命令 | 用途 |
 |---|---|
+| /fork [turnId]、/attachments | 从已完成回复建立新会话、列出已上传图片 |
 | /model、/effort | 模型与思考强度，受可用模型清单和服务能力限制 |
 | /skill | 查看并选择 Skill |
 | /permissions | 查看或调整后续任务的权限模式 |
@@ -200,7 +215,7 @@ npm uninstall -g autopilot-agent
 | /undo | 先查看最近一轮可撤销文件改动，再确认撤销 |
 | /cancel、/exit | 取消任务或退出 |
 
-完整命令语法见 [CLI 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/doc/CLI-Reference.md)。该参考随源码更新，可能包含 npm 0.4.0 之后的能力；安装版先用 ap --help 确认可用命令。
+完整命令语法见 [CLI 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/CLI-Reference.md)。该参考随源码更新，按安装版的 `ap --help` 核对可用命令。
 
 ## 脚本调用与会话管理
 
@@ -237,7 +252,7 @@ Windows 的进程执行不提供 OS 沙箱；macOS 的 Seatbelt 隔离依赖相�
 
 | 问题 | 处理方向 |
 |---|---|
-| npm 报 engines 不匹配 | 确认实际运行命令使用受支持的 Node 20；不要只检查另一个终端的版本 |
+| npm 提示 `EBADENGINE` | 核对警告中的包名、版本及其 Node 范围，用当前终端的 `node --version` 检查实际版本 |
 | Windows 拦截 npm.ps1 | 改用 npm.cmd，不必修改系统执行策略 |
 | ap 找不到或仍是旧版本 | 检查 npm 全局 bin 与命令解析路径，例如 PowerShell 的 Get-Command ap |
 | doctor 的配置检查 SKIP | 先在交互终端确认当前工作区 Trust |
@@ -252,21 +267,163 @@ Windows 的进程执行不提供 OS 沙箱；macOS 的 Seatbelt 隔离依赖相�
 ## 五包组成与源码
 
 ```text
-autopilot-agent@0.4.0
-├── @autopilot-agent/cli@0.4.0
-│   └── @autopilot-agent/presentation@0.4.0
-├── @autopilot-agent/core@0.4.0
-└── @autopilot-agent/adapters@0.4.0
+autopilot-agent@0.5.0
+├── @autopilot-agent/cli@0.5.0
+│   └── @autopilot-agent/presentation@0.5.0
+├── @autopilot-agent/core@0.5.0
+└── @autopilot-agent/adapters@0.5.0
 ```
 
 CLI 也直接依赖 Core 和 Adapters，Adapters/Presentation 依赖 Core。主包的 bin 解析已安装的 CLI 并转发参数、标准流及退出结果；不重复实现 Agent Runtime。schema/cc-compatible-settings.schema.json 提供配置结构参考，实际允许字段仍受 Runtime 校验。
 
 源码仓库：https://github.com/C-Clay-W/autopilot 。源码还包含 Web；它不随 npm 主包安装。开发者可阅读各包 README、Core API 和 BUILD.md，从源码修改并验证。源码与 npm 分别交付；Web 不随 CLI 包安装，实际能力仍取决于宿主与平台。
 
-## 源码 0.4.0 与 npm 版本
+## 从源码运行
 
-源码与五个 npm 包当前版本均为 0.4.0。Windows 不提供 OS 进程沙箱，命令和后台 Job 按权限模式与风险审批后以当前用户权限执行，host MCP 另按授权执行；审批不提供 OS 隔离。macOS 继续使用 Seatbelt。实机与进程树生命周期仍需按实际验证确认。
+```bash
+git clone https://github.com/C-Clay-W/autopilot.git
+cd autopilot
+npm ci
+npm run build -w packages/core
+npm run build -w packages/adapters
+npm run build -w packages/presentation
+npm run build -w apps/cli
+node apps/cli/dist/main.js --help
+```
+
+共享包构建后，Web 使用 `npm run dev -w apps/web -- --hostname 127.0.0.1`。用户配置、工作区和日常开发见 [源码使用指南](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/HowToUse.md)；构建与测试见 [BUILD.md](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/BUILD.md)。
+
+## 项目组成
+
+| 包 / 目录 | 职责 |
+|---|---|
+| [autopilot-agent](https://github.com/C-Clay-W/autopilot/blob/main/packages/autopilot-agent/README.md) | 用户安装入口，关联安装其余四包 |
+| [@autopilot-agent/cli](https://github.com/C-Clay-W/autopilot/blob/main/apps/cli/README.md) | 命令解析、Controller、Ink TUI 与文本/JSONL 输出 |
+| [@autopilot-agent/core](https://github.com/C-Clay-W/autopilot/blob/main/packages/core/README.md) | Runtime、审批、会话、工具、RAG 与宿主接口 |
+| [@autopilot-agent/adapters](https://github.com/C-Clay-W/autopilot/blob/main/packages/adapters/README.md) | Node 存储、工作区、配置、沙箱及外部能力 |
+| [@autopilot-agent/presentation](https://github.com/C-Clay-W/autopilot/blob/main/packages/presentation/README.md) | 共享安全事件投影、时间线、分组和展示文案 |
+| [Desktop](https://github.com/C-Clay-W/autopilot/blob/main/apps/desktop/README.md) | 桌面 Work、终端和编排 |
+| [apps/web](https://github.com/C-Clay-W/autopilot/blob/main/apps/web/README.md) | Next.js 本地 Chat / Work 界面，源码运行，不作为 npm 应用分发 |
+
+本次 npm 发布版本为 **0.5.0**，包含匹配版本的五个 CLI 包；Web 和 Desktop 均不随 npm CLI 安装。详见 [更新日志](https://github.com/C-Clay-W/autopilot/blob/main/CHANGELOG.md)。
+
+## 0.4.0 更新
+
+- 支持 OpenAI Responses、Chat Completions 和 Anthropic Messages。可在用户级 settings.json 选择连接和模型，使用 `/effort` 调整该模型支持的推理强度。
+- CLI 支持用 Ctrl+G 重看保留的通知，并可翻页阅读长命令结果。普通 CLI 使用 `ap --help` 查看启动帮助。
+
+## 0.3.0 更新
+
+- CLI 支持单窗口多会话、主子会话任务分派、进展汇报和双入口审批。`Ctrl+T` 切换会话，`Ctrl+A` 处理待审批或待回答请求。
+- 增加 CLI 图片输入、会话 Token 与耗时展示，以及大段命令输出回读。图片处理取决于所配模型及工具能力。
+- 已知旧版工作区与会话在受信初始化时自动备份升级，改进历史任务继续执行、审批衔接和任务状态展示。
+- 优化长会话、上下文缓存、文件读取和终端布局，减少重复读取、重复进展消息与无效审批提示。
+- 源码 Web Chat 增加交互式图表、表格、选项、时间线和步骤展示；Web Work 保留内置预览面板。Web 通过源码运行。
+
+模型与凭据继续通过用户级 settings.json 配置，CLI 默认使用启动目录作为工作区，可用 `--workspace-root` 指定。CLI 配置示例与命令说明见 [CLI 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/CLI-Reference.md)。
+
+## 新会话设置
+
+Web Work、Desktop Work 与 CLI 共用当前系统用户的 `~/.autopilot/settings.json`。首次启动和新建会话不会补写以下字段。在任一端确认模型、思考强度或权限后，只写入对应的顶层字段。三端下次新建普通会话时立即读取，缺少哪项就沿用该项原有默认规则。已打开的其他会话及运行中的回合保留原配置。开启完全访问时仍需按宿主提示确认。
+
+以下示例假设已配置可用的 `firstParty` 模型，可将需要的字段合并进现有配置。
+
+```json
+{
+  "sessionModel": { "provider": "firstParty", "modelId": "provider-model-id" },
+  "sessionReasoningEffort": "medium",
+  "sessionPermissionMode": "ask"
+}
+```
+
+## 文档
+
+- 更新日志见 [CHANGELOG.md](https://github.com/C-Clay-W/autopilot/blob/main/CHANGELOG.md)。
+- [依赖审计与自研边界](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/dependency-audit.md)
+- [Desktop 使用手册](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/Desktop-Reference.md)
+- [CLI 命令参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/CLI-Reference.md)
+- [Core API 参考](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/Core-API.md)
+- [源码启动与使用](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/HowToUse.md)
+
+必要测试、配置及合成 fixture 随源码提供。真实 env、凭据、会话/数据库和内部运行记录不公开。
+
+## Desktop主题切换
+
+![Desktop主题切换](https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.5.0-desktop-themes.png)
+
+## 0.4.0 Desktop 示例截图
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-mode-selection.png" alt="Desktop 模式选择" width="960"><br>
+  <em>Desktop 模式选择</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-orchestration.png" alt="Orchestration" width="960"><br>
+  <em>Orchestration</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.4.0-desktop-parallel.png" alt="Parallel" width="960"><br>
+  <em>Parallel</em>
+</p>
+
+## 0.3.0 示例截图
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-cli-collaboration.png" alt="Autopilot 0.3.0 CLI 主子会话协作" width="960"><br>
+  <em>CLI 主子会话协作</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-chat-charts.png" alt="Intelligent UI" width="960"><br>
+  <em>Intelligent UI</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-web-approval.png" alt="Autopilot 0.3.0 Web Work 子会话审批提示" width="960"><br>
+  <em>Web Work 子会话审批提示</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-0.3.0-web-progress.png" alt="Autopilot 0.3.0 Web Work 协作进展" width="960"><br>
+  <em>Web Work 协作进展</em>
+</p>
+
+## 界面截图
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-web2.png" alt="Autopilot Web 对话与任务界面" width="960"><br>
+  <em>Autopilot Web 对话与任务操作</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-web.png" alt="Autopilot Web 工作界面" width="960"><br>
+  <em>Autopilot Web 工作区</em>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/C-Clay-W/autopilot/main/.github/Autopilot-orca.png" alt="Autopilot CLI TUI 界面" width="960"><br>
+  <em>Autopilot CLI TUI</em>
+</p>
+
+## 已知限制与平台边界
+
+Autopilot 仍有已知限制，实际能力受操作系统、运行环境和工具链影响：
+
+- Windows 不启用 OS 进程沙箱：`run_command`、后台 Job 等进程工具获准后以当前用户权限直接执行，审批只代表你接受该执行方式，不代表已隔离。macOS 继续使用 Seatbelt 沙箱，沙箱不可用时受隔离保护的命令照旧拒绝执行。
+- 后台 Job 的停止依赖平台进程树与运行时支持。遇到进程脱离跟踪、平台接口不支持或环境权限不足时，停止结果可能失败，进程树也未必能被精确、完整地终止；不要仅凭根进程退出判断整棵进程树已停止。
+- Windows 宿主执行与后台 Job 的进程树生命周期仍有未闭合的真实环境验收；macOS 沙箱实机验证目前暂缓。因此，自动化测试或单一环境的成功不能代表所有系统均已验证。
+- Windows 下 `npm`/`npx`/`pnpm` 经受信 `node.exe` + CLI 脚本解析启动，不执行 `.cmd` shim，也不经 shell 拼接；受信 CLI 缺失时命令拒绝执行。
+
+当前版本不提供 `/plan` 和 `/goal` 模式。`/plan` 属于较早期 Agent 工作流设计：先规划、再执行，用来降低当时模型能力有限时的执行风险。现阶段可直接使用默认 Edit/Agent 模式，并明确要求“只分析和规划，不修改任何文件”，获得同等的规划效果。`/goal` 模式当前也未实现。
+
+## 安全与贡献
+
+Trust、工具审批和 OS 沙箱各有职责，full_access 仍受路径、Schema 和破坏性命令门禁约束。保留重要项目备份，审查模型改动，不把本地 Web 直接暴露到公网。
+
+欢迎 Issue 和 PR，描述复现、环境及相关验证，避免提交密钥和原始会话。公开分支由开发主线筛选同步，贡献经审查纳入开发主线后再同步。当前为早期版本，平台和沙箱限制见主包手册。
 
 ## 许可证
 
-本公开源码采用 MIT，见 LICENSE；第三方依赖和字体保留各自许可证。
+项目代码使用 [MIT](https://github.com/C-Clay-W/autopilot/blob/main/LICENSE)，第三方材料保留独立授权，见 [THIRD_PARTY_NOTICES.md](https://github.com/C-Clay-W/autopilot/blob/main/agent/docs/THIRD_PARTY_NOTICES.md)。

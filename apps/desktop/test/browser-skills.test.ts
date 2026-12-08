@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { browserSkillStatus, installBrowserSkill } from "../src/browser-skills";
-import { browserScreenshot } from "../src/browser-driver";
+import { browserSkillStatus, installBrowserSkill } from "../src/main/browser/browser-skills";
+import { browserScreenshot } from "../src/main/browser/browser-driver";
 
 test("managed skills preserve custom content and screenshots do not leak paths", async function distribution() {
   const home = await mkdtemp(join(tmpdir(), "browser-distribution-"));

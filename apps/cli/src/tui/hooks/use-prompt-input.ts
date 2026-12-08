@@ -32,6 +32,7 @@ import { readMacClipboard, readWindowsClipboard, type CliDraftImage } from "../i
 
 /** usePromptInput 的运行依赖；派生值（slash 建议、视口按键）由 app.tsx 通过 ref 注入。 */
 export interface UsePromptInputInput {
+  localCommand?(content:string):boolean;
   parseInput?: import("../../controller.js").CliController["parseInput"];
   store: CliTuiStore;
   columns: number;
@@ -301,7 +302,7 @@ export function usePromptInput(input: UsePromptInputInput): {
       }
       if (isTuiViewportScrollKey(key)) return;
     }
-    if (current.status === "waiting_approval" && current.pendingApproval && !busy.current && !bracketedPasteRef.current) {
+    if (current.status === "waiting_approval" && current.pendingApproval && !bracketedPasteRef.current) {
       const approvalOptions = createTuiApprovalOptions(current.pendingApproval);
       if (key.upArrow) {
         updateApprovalPickerIndex(Math.max(0, approvalPickerIndexRef.current - 1));
@@ -403,6 +404,7 @@ export function usePromptInput(input: UsePromptInputInput): {
       const spans = imageSpans(content);
       if (new Set(spans.map(function id(span) { return span.id; })).size !== spans.length) { store.addNotice("图片占位符重复，请删除重复内容"); return; }
       const images = spans.map(function image(span) { return imageDraftsRef.current.get(span.id)!; });
+      if(!images.length && input.localCommand?.(content)){updateInput("",0);return;}
       const parsed = input.parseInput?.(content) ?? parseSlashAction(content);
       if (parsed.kind === "error") { store.addNotice(parsed.message); return; }
       if (images.length && parsed.action.type !== "submit_prompt") { store.addNotice("图片不能附加到命令，请先发送或删除图片"); return; }

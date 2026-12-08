@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { copyBrowserResources } from "../scripts/browser-resources";
-import { browserDriverPath } from "../src/browser-driver";
+import { browserDriverPath } from "../src/main/browser/browser-driver";
 
 test("browser resources copy only selected platform and reject damaged binaries", async function resources() {
   const root = resolve(__dirname, "../../../.agent-tests/desktop-browser/tmp");

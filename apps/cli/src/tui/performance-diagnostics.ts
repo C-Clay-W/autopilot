@@ -9,6 +9,7 @@ import { classifyCliError, type CliErrorCategory } from "../error-diagnostics.js
 
 const PERFORMANCE_DIAGNOSTICS_KEY = Symbol.for("autopilot.performanceDiagnostics");
 let exitHookInstalled = false;
+let nextMemorySample=0;
 
 interface TuiPerformanceDiagnosticRecord {
   version: 1;
@@ -18,6 +19,9 @@ interface TuiPerformanceDiagnosticRecord {
   durationMs?: number;
   errorCategory?: CliErrorCategory;
   errorCode?: string;
+  rss?:number;
+  heapUsed?:number;
+  external?:number;
   storage?: ReturnType<NodeStateError["getStorageDiagnostic"]>;
 }
 
@@ -52,7 +56,13 @@ export function recordTuiPerformanceDiagnostic(point: string, eventType: string,
     monotonicMs: Number(performance.now().toFixed(3)),
     ...(durationMs === undefined ? {} : { durationMs: Number(durationMs.toFixed(3)) }),
   };
-  getPerformanceDiagnosticBuffer().push(record);
+  const buffer=getPerformanceDiagnosticBuffer();
+  if(record.monotonicMs>=nextMemorySample){
+    nextMemorySample=record.monotonicMs+5000;
+    const {rss,heapUsed,external}=process.memoryUsage();
+    buffer.push({...record,point:"process_memory",rss,heapUsed,external});
+  }
+  buffer.push(record);
 }
 
 /** 只把稳定类别与白名单错误码写入显式诊断缓冲，不保存异常正文或调用内容。 */

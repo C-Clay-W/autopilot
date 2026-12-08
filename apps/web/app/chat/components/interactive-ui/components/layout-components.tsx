@@ -18,7 +18,7 @@ function Grid({ element, children }: InteractiveUiProps) {
 
 /** 以粗直角边框承载生成内容。 */
 function Card({ element, children }: InteractiveUiProps) {
-  return <section className="min-w-0 border-2 border-ink bg-card p-3">{element.props.title && <h4 className="mb-3 break-words text-sm font-semibold">{String(element.props.title)}</h4>}{children}</section>;
+  return <section className="min-w-0 border-2 border-ink bg-card p-3">{Boolean(element.props.title) && <h4 className="mb-3 break-words text-sm font-semibold">{String(element.props.title)}</h4>}{children}</section>;
 }
 
 export { Card, Grid, Stack };

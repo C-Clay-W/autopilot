@@ -15,7 +15,7 @@ function getMessageText(message: AgentMessage | undefined): string {
 function createGuardSampler(hang: boolean) {
   return {
     async sample(messages: AgentMessage[], tools: unknown[], _options: { signal?: AbortSignal }, onDelta?: (delta: string) => void) {
-      const isSummary = tools.length === 0 && getMessageText(messages[0]).includes("上下文压缩器");
+      const isSummary = getMessageText(messages.at(-1)).includes("上下文压缩器");
       if (isSummary) return { content: "守卫摘要", toolCalls: [], reasoningSummary: "summary", finishReason: "stop" };
       if (!hang) {
         onDelta?.("完成");
@@ -35,7 +35,7 @@ function createGuardSampler(hang: boolean) {
 
 /** 建立 durable Session。 */
 async function seedSession(ports: ReturnType<typeof createMemoryPorts>, id: string): Promise<void> {
-  await ports.sessionStore.save({ id, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
+  await ports.sessionStore.save({ id, projectId: "project", productMode: "work", workContextVersion: 1, persistenceMode: "durable", status: "idle", createdAt: Date.now(), updatedAt: Date.now() });
 }
 
 /** 构造三条完整 user turn 的消息，供 compact 摘要旧回合。 */
@@ -91,7 +91,7 @@ describe("Step 5 compact lease guard", function compactLeaseGuardSuite() {
     expect(result.summary).toContain("守卫摘要");
   });
 
-  it("lease owner 本进程活动 Turn 期间可以 compact", async function allowsOwnerCompact() {
+  it("lease owner 本进程活动 Turn 期间同样拒绝手动 compact", async function allowsOwnerCompact() {
     const ports = createMemoryPorts();
     const sessionId = "step5-guard-owner";
     await seedSession(ports, sessionId);
@@ -111,8 +111,7 @@ describe("Step 5 compact lease guard", function compactLeaseGuardSuite() {
       }, 10);
     });
     const turnId = (await ports.checkpointStore.getLatest(sessionId))!.turnId;
-    const result = await runtime.turns.compact({ sessionId, turnId, trigger: "manual", messages: seedMessages(), preserveRecentTurns: 1, targetTokens: 10_000, sampler: createGuardSampler(false) });
-    expect(result.summary).toContain("守卫摘要");
+    await expect(runtime.turns.compact({ sessionId, turnId, trigger: "manual", messages: seedMessages(), preserveRecentTurns: 1, targetTokens: 10_000, sampler: createGuardSampler(false) })).rejects.toMatchObject({code:"TURN_ALREADY_RUNNING"});
     await runtime.turns.cancel({ sessionId, turnId });
     await streamDone;
   });
