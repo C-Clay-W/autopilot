@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Autopilot Agent</strong><br>
-  本地 AI 编程助手：阅读与修改项目、执行开发命令、跟踪后台任务、管理会话。<br>
+  一款零核心依赖、自研、经历持续真实开发使用、正在系统性打磨可靠性的个人 Agent 产品。<br>
   CLI、本地 Web 与 Desktop 共享 TypeScript Agent Runtime。
 </p>
 
@@ -16,18 +16,11 @@
 
 <p align="center">作者：ClayW</p>
 
-## 0.5.0 从哪里开始
-
-| 想做的事 | 入口 |
-|---|---|
-| 在桌面项目中让 AP 工作，边看会话边审阅文件 | 安装 Desktop，在欢迎页选择 **Work**。Work 0.5.0 随安装包提供，首次启动自动离线加载。 |
-| 在命令行执行任务或写脚本 | 安装 npm 入口包后，在项目目录运行 `ap`。使用 `/fork` 从一条已完成回复另开会话，`/attachments` 查看已上传图片。 |
-| 并排操作多个终端，或由 AP 主控委派任务 | 在 Desktop 选择 Parallel 或 Orchestration。 |
-| 在浏览器对话、阅读或审阅工作区 | 从源码启动 Web。Chat 处理临时附件，Work 在受信项目中读写文件，可查看同机 Desktop Work 的会话历史。 |
+## Autopilot：让 Agent 长期工作时保持正确
 
 ## 为什么做 Autopilot
 
-**一个 Agent 编排不依赖第三方框架、Provider 中立、按五个包分层的本地 AI 编程助手。** 主循环、上下文预算与压缩、工具调度、会话与审批由项目自行实现；CLI、Desktop Work 与本地 Web 共用同一套 Runtime。
+**一个 Agent 编排不依赖第三方框架、Provider 中立、按五个包分层的本地 AI Coding Agent。** 主循环、上下文预算与压缩、工具调度、会话与审批由项目自行实现；CLI、Desktop Work 与本地 Web 共用同一套 Runtime。
 
 - **掌握执行链路**：从模型采样、工具调用到结果回填与 checkpoint 恢复，关键状态与控制逻辑都可在源码中追溯。
 - **模型协议与内核分离**：内核使用 Provider 中立消息，由协议 Adapter 处理 OpenAI Responses / Chat Completions 与 Anthropic Messages，避免把某一家模型的 wire 格式写进主循环。
@@ -59,6 +52,15 @@ flowchart TB
 ```
 
 图中箭头表示安装、调用或能力装配关系。五个可发布包是入口包、CLI、Presentation、Core 和 Adapters；Web 是源码应用，Desktop 提供独立安装包。RAG 是 Core 可供宿主装配的能力，npm CLI 不提供私有知识库 RAG。
+
+## 0.5.0 从哪里开始
+
+| 想做的事 | 入口 |
+|---|---|
+| 在桌面项目中让 AP 工作，边看会话边审阅文件 | 安装 Desktop，在欢迎页选择 **Work**。Work 0.5.0 随安装包提供，首次启动自动离线加载。 |
+| 在命令行执行任务或写脚本 | 安装 npm 入口包后，在项目目录运行 `ap`。使用 `/fork` 从一条已完成回复另开会话，`/attachments` 查看已上传图片。 |
+| 并排操作多个终端，或由 AP 主控委派任务 | 在 Desktop 选择 Parallel 或 Orchestration。 |
+| 在浏览器对话、阅读或审阅工作区 | 从源码启动 Web。Chat 处理临时附件，Work 在受信项目中读写文件，可查看同机 Desktop Work 的会话历史。 |
 
 ## 安装 CLI
 
